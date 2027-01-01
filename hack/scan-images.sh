@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Usage: hack/scan-images.sh [--report FILE] NAME...
+# Usage: hack/scan-images.sh [--report FILE | --sbom DIR] NAME...
 #
 # Scans the image that hack/build-images.sh last built for each NAME, the
 # one _output/images/NAME.json names, with the Trivy release below. It fails
@@ -30,6 +30,8 @@
 # JSON document: Trivy's version, the database time and, for each image,
 # Trivy's report of every vulnerability, of any severity and fixed or not,
 # without .trivyignore.yaml.
+# With --sbom, it scans for no vulnerability, needs no database, and writes
+# each image's packages to DIR/NAME.image.spdx.json, an SPDX document.
 
 set -o errexit -o nounset -o pipefail
 
@@ -72,14 +74,33 @@ install_trivy() (
   mv -f "$bin.$$" "$bin"
 )
 
+# write_sboms uses main's quiet.
+write_sboms() { # TMP DIR NAME...
+  local tmp=$1 dir=$2 name id
+  for name in "${@:3}"; do
+    id=$(jq -er .imageID "$root/_output/images/$name.json")
+    "$runtime" save -o "$tmp/$name" "$id" >/dev/null
+    # Trivy names the document after the path of --input.
+    (cd "$tmp" && "$bin" image --input "$name" --cache-dir cache --config '' --ignorefile '' \
+      --format spdx-json --output sbom.json --quiet "${quiet[@]}")
+    # -e fails on an empty file and on JSON that is no SPDX document.
+    jq -er --arg name "$name" 'select(.spdxVersion) | "\($name): \(.packages | length) SPDX packages"' "$tmp/sbom.json"
+    mv "$tmp/sbom.json" "$dir/$name.image.spdx.json"
+    rm "$tmp/$name"
+  done
+}
+
 main() {
-  local report=
+  local report='' sbom=''
   if [[ ${1:-} == --report && $# -gt 1 ]]; then
     report=$2
     shift 2
+  elif [[ ${1:-} == --sbom && $# -gt 1 ]]; then
+    sbom=$2
+    shift 2
   fi
-  if (($# == 0)) || [[ $1 == --report ]]; then
-    echo "usage: $0 [--report FILE] NAME..." >&2
+  if (($# == 0)) || [[ $1 == --* ]]; then
+    echo "usage: $0 [--report FILE | --sbom DIR] NAME..." >&2
     exit 2
   fi
   if [[ $(host) != Linux/x86_64 ]]; then
@@ -93,6 +114,10 @@ main() {
   # Global: the EXIT trap runs after main has returned.
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
+  if [[ -n $sbom ]]; then
+    write_sboms "$tmp" "$sbom" "$@"
+    return
+  fi
   # Without --config '', Trivy reads trivy.yaml from the working directory.
   "$bin" image --download-db-only --cache-dir "$tmp/cache" --config '' "${quiet[@]}"
   "$bin" version --cache-dir "$tmp/cache" --config '' --format json >"$tmp/version.json"
