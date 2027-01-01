@@ -140,7 +140,7 @@ x_ahead() {
 a_start() {
   if ((${#x_formal[@]})); then
     r2_add
-    # g0run adds 60 s for the tries of X.
+    # g0run adds 95 s for the tries of X.
     formal_call call-a 60s
     placing_a=$!
     call_await "$placing_a" "$r_pod's media of call A" grep -q 'Confirmed peer address' "$out/relay-R.log"

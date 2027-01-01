@@ -235,7 +235,8 @@ func TestM07TwoCalls(t *testing.T) {
 			labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "kamailio-before.json"): m07Pods("p1", "True", 0),
 				filepath.Join(dir, "kamailio-after.json"): m07Pods("p1", "True", 1), filepath.Join(dir, "dialogs-before.txt"): tc.before + "# end\n",
 				filepath.Join(dir, "dialogs-after.txt"): tc.after + "# end\n",
-				filepath.Join(dir, "marks.tsv"):         "kill\t1010\nsigterm\t1010\nready\t1030\nlisted\t1031\n"})
+				filepath.Join(dir, "marks.tsv"):         "kill\t1010\nsigterm\t1010\nready\t1030\nlisted\t1031\n",
+				filepath.Join(dir, "call", "call.json"): `{"caller": "ua-a", "callee": "ua-b", "duration": "3m0s"}`})
 			writeTwoCalls(t, filepath.Join(dir, "call"), 1000, tc.byes, func(r *runjson.Run, _ *lab.FinalVerdict, _ *topology.Topology) {
 				if tc.edit != nil {
 					tc.edit(r)
@@ -246,9 +247,23 @@ func TestM07TwoCalls(t *testing.T) {
 	}
 }
 
+// The two calls have to last the length that g0run recorded.
+func TestM07RecordedLength(t *testing.T) {
+	for length, want := range map[string]runjson.JudgmentResult{"3m0s": "holds", "3m35s": "fail"} {
+		dir := t.TempDir()
+		labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "call", "call.json"): `{"caller": "ua-a", "callee": "ua-b", "duration": "` + length + `"}`})
+		writeTwoCalls(t, filepath.Join(dir, "call"), 1000, [2]int64{1180, 1190}, nil)
+		obs, err := keptCalls(dir, map[string]time.Time{"kill": time.Unix(1010, 0), "ready": time.Unix(1030, 0)})
+		if i := slices.IndexFunc(obs, func(o g1.Observation) bool { return o.Kind == "m07-call-kept" }); err != nil || i < 0 || obs[i].Result != want {
+			t.Errorf("%s: %+v, %v; want m07-call-kept %s", length, obs, err, want)
+		}
+	}
+}
+
 // A run that cannot be split by call still shows what the oracle failed.
 func TestM07OracleUnsplit(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "sigterm")
+	labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "call", "call.json"): `{"caller": "ua-a", "callee": "ua-b", "duration": "3m0s"}`})
 	writeTwoCalls(t, filepath.Join(dir, "call"), 1000, [2]int64{1180, 1190}, func(r *runjson.Run, _ *lab.FinalVerdict, top *topology.Topology) {
 		r.Outcome, r.Judgments = &runjson.Outcome{}, []runjson.Judgment{{Kind: "crosstalk", Result: "fail"}}
 		top.Sets["ua-c"] = 1
@@ -760,7 +775,8 @@ func TestM07Lab(t *testing.T) {
 	// The oracle call comes after Ready.
 	run, verdict := okCallAt(t, time.Now().Add(time.Hour).UTC().Truncate(time.Second))
 	labfake.WriteFiles(t, map[string]string{filepath.Join(first, "lab", "second-call.json"): `{"toTag": "t"}`,
-		filepath.Join(last, "run.json"): m07Judged(t, run, "holds"), filepath.Join(last, "lab", "verdict.json"): string(verdict),
+		filepath.Join(first, "call.json"): `{"caller": "ua-a", "callee": "ua-b", "duration": "3m0s"}`,
+		filepath.Join(last, "run.json"):   m07Judged(t, run, "holds"), filepath.Join(last, "lab", "verdict.json"): string(verdict),
 		filepath.Join(last, "topology.json"): stubCall(t, g0a.Check{Name: "ng delete"})})
 	writeTwoCalls(t, first, 0, [2]int64{4e9, 4e9}, nil)
 	for _, tc := range []struct{ name, variant, call, ready, want string }{

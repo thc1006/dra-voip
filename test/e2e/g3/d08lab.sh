@@ -21,7 +21,7 @@
 # hack/lab/g3.sh installed with two blocks on each worker, and with two
 # relays: relay-a and relay-c on worker-a are the only candidates, and
 # relay-b, which only worker-a may run, waits Pending for a block. g0run's
-# crosstalk different-relay places one oracle call through each, 60 s
+# crosstalk different-relay places one oracle call through each, 95 s
 # longer than its -duration of 60 s. Once both sides' media reach both
 # relays, dra-voip-node's Pod on worker-a is replaced, or with
 # node-sigkill its process killed, or with kubelet-restarted or

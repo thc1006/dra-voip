@@ -38,14 +38,16 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// On the G2 path the second call of an item that is apart is placed again, up to
-// redials times and until redialFor after the first, until Kamailio picks
-// another relay for it than for the first. Both calls are redialExtra
-// longer, which leaves 10 s for the last try's answer.
+// redials bounds the tries of a run's first call, and of M10's second.
+const redials = 8
+
+// On the G2 path the second call of any other item that is apart is placed
+// again, for redialFor after the first, until Kamailio picks another relay.
+// Each try is an even draw by its Call-ID and takes about 8 s, so ten fit.
+// Both calls are redialExtra longer, which leaves time for the last answer.
 const (
-	redials     = 8
-	redialFor   = 50 * time.Second
-	redialExtra = 60 * time.Second
+	redialFor   = 85 * time.Second
+	redialExtra = redialFor + 10*time.Second
 )
 
 // drainedTry is how long after a try of the second call the next one starts in
@@ -101,11 +103,8 @@ func (s secondCall) failed() error {
 		}
 		return nil
 	}
-	switch after := p.At.Sub(s.First.At); {
-	case after > redialFor:
+	if after := p.At.Sub(s.First.At); after > redialFor {
 		return fmt.Errorf("the second call's try %d came %v after the first call, over %v", n, after, redialFor)
-	case p.Relay == s.First.Relay && n >= redials:
-		return fmt.Errorf("the relay was %s for the first call and for each of %d tries of the second", p.Relay, n)
 	}
 	return nil
 }

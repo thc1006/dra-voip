@@ -18,7 +18,7 @@
 #
 # M07 on the lab, on the G2 path that hack/lab/g3.sh installed with one
 # block on each worker: Kamailio restarted while calls run. g0run's item
-# crosstalk different-relay places two oracle calls of 120 s, and 60 s
+# crosstalk different-relay places two oracle calls of 120 s, and 95 s
 # more for its tries, one through relay-1 on worker-a and one through
 # relay-2 on worker-b. Once both sides' media reach both relays,
 # Kamailio's dialogs are listed, its process on the VM of its node gets
@@ -225,7 +225,7 @@ if [[ -z $M07_CALL ]]; then
   after=after
   g2_call call 120s -case crosstalk -variant different-relay -purpose check -oracle "$oracle" &
   call=$!
-  # The second call is placed again, for up to 50 s, until its relay is not
+  # The second call is placed again, for up to 85 s, until its relay is not
   # the first's, and has its To tag once answered.
   # shellcheck disable=SC2016 # call_media evaluates it
   call_media "$call" 'jq -e .toTag "$out/call/lab/second-call.json" && relay_media voip-ns1 relay-1 && relay_media voip-ns2 relay-2'

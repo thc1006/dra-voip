@@ -52,9 +52,9 @@ func TestPlaceApart(t *testing.T) {
 	}{
 		{"other relay at once", []string{"relay-2"}, time.Second, ""},
 		{"third try", []string{"relay-1", "relay-1", "relay-2"}, time.Second, ""},
-		{"last try", append(slices.Repeat([]string{"relay-1"}, redials-1), "relay-2"), time.Second, ""},
-		{"never", slices.Repeat([]string{"relay-1"}, redials), time.Second, "each of 8 tries"},
-		{"late", []string{"relay-1", "relay-2"}, 26 * time.Second, "over 50s"},
+		{"tenth try", append(slices.Repeat([]string{"relay-1"}, 9), "relay-2"), 8 * time.Second, ""},
+		{"never", slices.Repeat([]string{"relay-1"}, 11), 8 * time.Second, "try 11 came 1m28s after the first call, over 1m25s"},
+		{"late", []string{"relay-1", "relay-2"}, 43 * time.Second, "over 1m25s"},
 	} {
 		dir := t.TempDir()
 		if err := os.Mkdir(filepath.Join(dir, "lab"), 0o755); err != nil {
@@ -93,8 +93,8 @@ func TestUnprepared(t *testing.T) {
 		tag           string // of the answer to the last
 		want          string // in the reason, none for no verdict
 	}{
-		{"same relay", "stop-relay", slices.Repeat([]pick{try("relay-1", time.Second)}, 8), "", "relay-1 for the first call and for each of 8 tries"},
-		{"late", "stop-relay", []pick{try("relay-1", time.Second), try("relay-2", 51*time.Second)}, "", "try 2 came 51s after"},
+		{"same relay", "stop-relay", []pick{try("relay-1", time.Second), try("relay-1", 86*time.Second)}, "", "try 2 came 1m26s after"},
+		{"late", "stop-relay", []pick{try("relay-1", time.Second), try("relay-2", 86*time.Second)}, "", "try 2 came 1m26s after"},
 		{"answered", "stop-relay", []pick{try("relay-1", time.Second), try("relay-2", 9*time.Second)}, "d", ""},
 		{"ended before the answer", "stop-relay", []pick{try("relay-1", time.Second), try("relay-2", 9*time.Second)}, "", "ended after try 2 of the second call, before it was answered"},
 		{"ended between tries", "stop-relay", []pick{try("relay-1", time.Second)}, "", "ended after try 1 of the second call"},
