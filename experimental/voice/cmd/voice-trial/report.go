@@ -44,6 +44,8 @@ type timing struct {
 type summary struct {
 	Mode     string         `json:"mode"`
 	Cases    int            `json:"cases"`
+	Peak     int            `json:"peak_in_service"`
+	Admitted int            `json:"admitted"`
 	Invoked  int            `json:"invoked"`
 	Success  timing         `json:"success"`
 	Fallback timing         `json:"fallback"`
@@ -52,11 +54,14 @@ type summary struct {
 	Errors   int            `json:"errors"`
 }
 
-func summarize(mode string, rows []sample) summary {
-	r := summary{Mode: mode, Cases: len(rows), Reasons: map[string]int{}, Status: map[string]int{}}
+func summarize(mode string, peak int, rows []sample) summary {
+	r := summary{Mode: mode, Cases: len(rows), Peak: peak, Reasons: map[string]int{}, Status: map[string]int{}}
 	submit, decision := map[string][]int64{}, map[string][]int64{}
 	for _, s := range rows {
 		r.Status[s.Status]++
+		if s.Admitted {
+			r.Admitted++
+		}
 		if s.Invoked {
 			r.Invoked++
 		}

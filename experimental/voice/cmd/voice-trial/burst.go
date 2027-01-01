@@ -29,10 +29,12 @@ import (
 
 // observation is what the worker side saw of one turn.
 type observation struct {
-	Status  string `json:"worker_status"`
-	Invoked bool   `json:"invoked"`
-	Service int64  `json:"service_ns"`
-	Call    int64  `json:"call_ns"`
+	Status   string `json:"worker_status"`
+	Admitted bool   `json:"admitted"`
+	Invoked  bool   `json:"invoked"`
+	Wait     int64  `json:"admission_ns"`
+	Service  int64  `json:"service_ns"`
+	Call     int64  `json:"call_ns"`
 }
 
 // sample is one session of a round.
@@ -51,22 +53,35 @@ type sample struct {
 	observation
 }
 
-// worker waits for delay before it asks the Trusted one.
+// worker holds a slot of the pool for delay before it asks the Trusted one.
 type worker struct {
 	voice.Trusted
+	pool  *pool
 	delay time.Duration
 	seen  observation
 }
 
 func (w *worker) Ask(ctx context.Context, a voice.Assignment, t wire.Turn) (string, error) {
 	start := time.Now()
+	err := w.pool.acquire(ctx)
+	w.seen.Wait = time.Since(start).Nanoseconds()
+	if err != nil {
+		w.seen.Status = "admission-canceled"
+		if errors.Is(err, errFull) {
+			w.seen.Status = "capacity-full"
+		}
+		return "", err
+	}
+	defer w.pool.release()
+	w.seen.Admitted = true
+	start = time.Now()
 	defer func() { w.seen.Service = time.Since(start).Nanoseconds() }()
 	w.seen.Status = "service-canceled"
 	select {
 	case <-ctx.Done():
 	case <-time.After(w.delay):
 	}
-	if err := ctx.Err(); err != nil {
+	if err := ended(ctx); err != nil {
 		return "", err
 	}
 	w.seen.Invoked = true
@@ -122,8 +137,8 @@ func (a *tally) check(seen observation, deadline time.Time) error {
 	return nil
 }
 
-func dispatch(ctx context.Context, c config, s *sample, session *voice.Session, a *tally) error {
-	w := worker{Trusted: voice.Trusted{URL: c.Worker}, delay: s.Delay, seen: observation{Status: "not-dispatched"}}
+func dispatch(ctx context.Context, c config, p *pool, s *sample, session *voice.Session, a *tally) error {
+	w := worker{Trusted: voice.Trusted{URL: c.Worker}, pool: p, delay: s.Delay, seen: observation{Status: "not-dispatched"}}
 	start := time.Now()
 	attempt, err := session.Begin(ctx, &w, c.Budget)
 	s.Submit = time.Since(start).Nanoseconds()
@@ -169,8 +184,9 @@ func schedule(c config) []time.Duration {
 }
 
 // burst runs one session per delay, all released at once, and returns their
-// samples.
-func burst(ctx context.Context, c config, round int, delays []time.Duration) ([]sample, error) {
+// samples and the most worker calls that ran together.
+func burst(ctx context.Context, c config, round int, delays []time.Duration) ([]sample, int, error) {
+	p := newPool(c)
 	rows := make([]sample, len(delays))
 	var ready, done sync.WaitGroup
 	gate := make(chan struct{})
@@ -186,7 +202,7 @@ func burst(ctx context.Context, c config, round int, delays []time.Duration) ([]
 			<-gate
 			if err == nil {
 				s.Skew = time.Since(opened).Nanoseconds()
-				err = errors.Join(dispatch(ctx, c, s, session, &a), session.Hangup())
+				err = errors.Join(dispatch(ctx, c, p, s, session, &a), session.Hangup())
 			}
 			s.Outcome, s.Reason = a.outcome, a.reason
 			if err != nil {
@@ -198,5 +214,9 @@ func burst(ctx context.Context, c config, round int, delays []time.Duration) ([]
 	opened = time.Now()
 	close(gate)
 	done.Wait()
-	return rows, ctx.Err()
+	peak := int(p.peak.Load())
+	if len(p.slots) != 0 || peak > cap(p.slots) {
+		return rows, peak, errors.New("the pool gave out more slots than it has, or lost one")
+	}
+	return rows, peak, ctx.Err()
 }

@@ -36,9 +36,9 @@ func TestSchedule(t *testing.T) {
 	}
 	a := schedule(c)
 	other := c
-	other.Worker = "http://127.0.0.1:10080"
+	other.Worker, other.Gate = "http://127.0.0.1:10080", "wait"
 	if !slices.Equal(a, schedule(other)) {
-		t.Error("the worker changes the delays")
+		t.Error("the worker or the gate changes the delays")
 	}
 	other.Seed++
 	if slices.Equal(a, schedule(other)) {
@@ -51,21 +51,29 @@ func TestSchedule(t *testing.T) {
 
 func TestBurst(t *testing.T) {
 	for _, tc := range []struct {
-		name                    string
+		name, gate              string
+		pressure                int
 		delay, budget           time.Duration
 		outcome, reason, status string
 	}{
-		{"in time", 0, time.Minute, "success", "", "ok"},
-		{"slow worker", time.Minute, 15 * time.Millisecond, "fallback", "deadline", ""},
+		{"free slots", "wait", 0, 0, time.Minute, "success", "", "ok"},
+		{"reject without a slot", "reject", 4, 0, time.Minute, "fallback", "worker-unavailable", "capacity-full"},
+		{"wait without a slot", "wait", 4, 0, 15 * time.Millisecond, "fallback", "deadline", "admission-canceled"},
+		{"slow worker", "wait", 0, time.Minute, 15 * time.Millisecond, "fallback", "deadline", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := config{Rounds: 1, Burst: 16, Min: tc.delay, Max: tc.delay, Poll: time.Millisecond, Budget: tc.budget}
-			rows, err := burst(t.Context(), c, 1, schedule(c))
-			if err != nil {
-				t.Fatal(err)
+			c := config{Rounds: 1, Burst: 16, Gate: tc.gate, Capacity: 4, Pressure: tc.pressure, Min: tc.delay, Max: tc.delay,
+				Poll: time.Millisecond, Budget: tc.budget}
+			rows, peak, err := burst(t.Context(), c, 1, schedule(c))
+			if err != nil || peak > c.Capacity-c.Pressure {
+				t.Fatalf("burst() ran %d calls at once, %v, want at most %d", peak, err, c.Capacity-c.Pressure)
 			}
 			for i, s := range rows {
-				if s.Index != i+1 || s.Outcome != tc.outcome || s.Reason != tc.reason || s.Invoked != (tc.status == "ok") || (tc.status != "" && s.Status != tc.status) {
+				status := tc.status
+				if tc.reason == "deadline" && s.Status == "not-dispatched" {
+					status = s.Status // a busy host got to the deadline first
+				}
+				if s.Index != i+1 || s.Outcome != tc.outcome || s.Reason != tc.reason || s.Invoked != (status == "ok") || (status != "" && s.Status != status) {
 					t.Errorf("session %d: %+v, want %s %s %s", i+1, s, tc.outcome, tc.reason, tc.status)
 				}
 				if s.Checked < s.Submit || s.Decision < s.Checked || (tc.outcome == "success" && s.Checked >= s.Deadline) || s.Deadline < int64(tc.budget) || (tc.reason == "deadline" && s.Decision < s.Deadline) {
@@ -91,10 +99,10 @@ func TestCancelDuringCall(t *testing.T) {
 	}))
 	defer srv.Close()
 	defer close(release)
-	w := worker{Trusted: voice.Trusted{URL: srv.URL}}
+	w := worker{Trusted: voice.Trusted{URL: srv.URL}, pool: newPool(config{Capacity: 1})}
 	_, err := w.Ask(ctx, voice.Assignment{}, wire.Turn{Session: "s", Epoch: 1, Turn: 1, Request: "r", Text: voice.Phrase})
-	if err == nil || w.seen.Status != "call-canceled" || !w.seen.Invoked {
-		t.Errorf("Ask() = %v, seen %+v, want call-canceled", err, w.seen)
+	if err == nil || w.seen.Status != "call-canceled" || !w.seen.Invoked || len(w.pool.slots) != 0 {
+		t.Errorf("Ask() = %v, seen %+v with %d slots taken, want call-canceled and none", err, w.seen, len(w.pool.slots))
 	}
 }
 
