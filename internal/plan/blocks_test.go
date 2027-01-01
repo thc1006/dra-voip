@@ -76,7 +76,6 @@ func TestAddBlockPutsBack(t *testing.T) {
 // No block is added while a relay runs on a block that neither a record nor
 // the plan has.
 func TestAddBlockRelayUnlisted(t *testing.T) {
-	down := errors.New("the API server is down")
 	for _, c := range []struct {
 		name   string
 		block  string // of the relay, "" for the last block of recB's plan
@@ -91,7 +90,7 @@ func TestAddBlockRelayUnlisted(t *testing.T) {
 		{"in a record only", "", "Registrable", func(f *fakeClient, out *Output) {
 			f.records[recB].Blocks, out.Records[1].Blocks = out.Records[1].Blocks, nil
 		}, ""},
-		{"not read", "", "Registrable", func(f *fakeClient, _ *Output) { f.relaysErr = down }, down.Error()},
+		{"not read", "", "Registrable", func(f *fakeClient, _ *Output) { f.down, f.downAt = "Relays", 1 }, errDown.Error()},
 	} {
 		out, f := labCluster(t)
 		b := out.Records[1].Blocks
@@ -104,6 +103,24 @@ func TestAddBlockRelayUnlisted(t *testing.T) {
 		added, err := AddBlock(t.Context(), f, nil, nil, out, recA)
 		if c.refuse == "" && (err != nil || len(added) == 0) || c.refuse != "" && (err == nil || !strings.Contains(err.Error(), c.refuse) || f.updates != 0) {
 			t.Errorf("%s: added %d blocks, %v, %d updates; want the error %q", c.name, len(added), err, f.updates, c.refuse)
+		}
+	}
+}
+
+// add-block returns the error of each call that fails, and writes no block
+// after one that fails before the write.
+func TestAddBlockCallFails(t *testing.T) {
+	for _, tc := range []struct {
+		method        string
+		calls, before int // how many there are, and before the write
+	}{{"Get", 1, 1}, {"List", 8, 5}, {"Update", 1, 1}} {
+		for n := 1; n <= tc.calls; n++ {
+			out, f := sharedCluster(t)
+			f.down, f.downAt = tc.method, n
+			_, err := AddBlock(t.Context(), f, nil, &Claimer{Partitions: newPartitions()}, out, recA)
+			if !errors.Is(err, errDown) || (f.updates == 0) != (n <= tc.before) {
+				t.Errorf("%s %d fails: %v, %d updates; want %v, and a write only after %d", tc.method, n, err, f.updates, errDown, tc.before)
+			}
 		}
 	}
 }
