@@ -262,6 +262,35 @@ func TestJournalReservations(t *testing.T) {
 	}
 }
 
+// A journal full of the longest records still takes the epoch's last one,
+// and its file does not grow.
+func TestFullJournalEnds(t *testing.T) {
+	long := strings.Repeat("x", maxField)
+	size := int64(len(magic)) + 4*MaxRecord
+	for name, end := range map[string]func(*Journal) error{
+		"Seal":      func(j *Journal) error { _, err := j.Seal(long); return err },
+		"Terminate": func(j *Journal) error { _, err := j.Terminate(long, long); return err },
+	} {
+		path := filepath.Join(t.TempDir(), "j")
+		j, err := Create(path, size)
+		if err != nil {
+			t.Fatal(err)
+		}
+		records := 0
+		for ; j.Reserve(1) == nil; records++ {
+			if err := j.Append(Record{Kind: Request, ID: long, CallID: long, FromTag: long, ToTag: long, Result: long}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := errors.Join(end(j), j.Close()); err != nil || records == 0 {
+			t.Errorf("%s after %d records: %v", name, records, err)
+		}
+		if fi, err := os.Stat(path); err != nil || fi.Size() != size {
+			t.Errorf("%s: file %v, %v; want %d bytes", name, fi, err, size)
+		}
+	}
+}
+
 // A torn last record is told apart from damage before the end: a record
 // zeroed or numbered out of turn.
 func TestRecordsDamage(t *testing.T) {
