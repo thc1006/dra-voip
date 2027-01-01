@@ -306,6 +306,13 @@ func TestRunM01G2KamailioConfig(t *testing.T) {
 	}
 }
 
+// rulesLoaded has checkModules find the modules of any rule.
+func rulesLoaded(t *testing.T) {
+	old := checkModules
+	t.Cleanup(func() { checkModules = old })
+	checkModules = func(...string) (runjson.Reason, error) { return "", nil }
+}
+
 func TestRunM01KernelModule(t *testing.T) {
 	old := checkModules
 	t.Cleanup(func() { checkModules = old })
@@ -602,6 +609,7 @@ func TestRunM01CheckConnect(t *testing.T) {
 
 // A run that stops relay-1 leaves the lab to revert, even when it held.
 func TestRunM01RelayStop(t *testing.T) {
+	rulesLoaded(t)
 	o := &fakeOps{}
 	s, _ := runFakeItem(t, o, &Item{Item: baseline.Item{CaseID: "T4"}})
 	if !s.Verdict.OK || slices.Contains(o.steps, "clearNeedsRevert") || o.callLen != 10*time.Second {
@@ -853,6 +861,7 @@ func (r realStop) Stop(ctx context.Context, rs []Reading) (map[string]TailCovera
 // On the G2 path Kamailio may pick the relay on worker-b: the stop's
 // reading puts worker-b in the clock set, and worker-a has none.
 func TestRunM01G2StopOnWorkerB(t *testing.T) {
+	rulesLoaded(t)
 	useProbe(t)
 	o := &stopOps{fakeOps: &fakeOps{t: t, t0: time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)}, d: testDeps(t, newLabFake(t))}
 	o.d.G2, o.d.Topology.G2 = true, true

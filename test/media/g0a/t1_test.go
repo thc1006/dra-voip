@@ -33,7 +33,6 @@ import (
 )
 
 func TestRunT1(t *testing.T) {
-	modules(t, "nf_tables 1 0 - Live 0x0\n")
 	clk := &fakeClock{t: time.Unix(1764806400, 0)}
 	f := m01Host(t)
 	d, log := portBlockDeps(t, f, clk)
@@ -98,7 +97,6 @@ func TestRunT1(t *testing.T) {
 // TestRunT1CountsFromConnect has the run see the connect 1 s after it
 // happened: the release is due already, so nothing sleeps.
 func TestRunT1CountsFromConnect(t *testing.T) {
-	modules(t, "nf_tables 1 0 - Live 0x0\n")
 	clk := &fakeClock{t: time.Unix(1764806400, 0)}
 	f := m01Host(t)
 	d, _ := portBlockDeps(t, f, clk)
@@ -120,9 +118,9 @@ func TestRunT1CountsFromConnect(t *testing.T) {
 }
 
 func TestRunT1NoNFTables(t *testing.T) {
-	modules(t, "")
 	f := m01Host(t).on("version --format {{.Client.Version}}", fixed("5.4.2\n", nil))
 	d, _ := portBlockDeps(t, f, &fakeClock{t: time.Unix(1764806400, 0)})
+	modules(t, "")
 	s, err := runT1(t.Context(), d, runDir(t), "r1", m01, "/bin/nftclock", 200*time.Millisecond)
 	if err == nil || !strings.Contains(err.Error(), "precondition/kernel-module: nf_tables not loaded") {
 		t.Errorf("error %v, want nf_tables not loaded", err)
