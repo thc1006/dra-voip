@@ -146,6 +146,25 @@ func TestLayoutBaseLab(t *testing.T) {
 	}
 }
 
+// Each retired block has the status given under its own name.
+func TestLayoutRetiredStatus(t *testing.T) {
+	l, err := baseLab(t, func(_, _ map[string]any) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := l.blocks[1].Name
+	l, err = baseLab(t, func(inv, b0 map[string]any) {
+		b0["retired"], inv["blocks"].([]any)[1].(map[string]any)["retired"] = true, true
+		inv["retiredStatus"] = map[string]any{labA1: false, second: true}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, b := l.blocks[0].Clean, l.blocks[1].Clean; a == nil || *a || b == nil || !*b {
+		t.Errorf("clean: %v and %v, want false for %s and true for %s", a, b, labA1, second)
+	}
+}
+
 func TestLayoutRejects(t *testing.T) {
 	node := func(inv map[string]any) map[string]any {
 		return inv["nodes"].(map[string]any)["worker-a"].(map[string]any)
