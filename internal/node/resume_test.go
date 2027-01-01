@@ -30,6 +30,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // eachRecordChange runs f for each change of the record after a CAS that
@@ -193,4 +194,92 @@ func TestPrepareAfterRecordChange(t *testing.T) {
 			t.Errorf("open intents %+v, want none", open)
 		}
 	})
+}
+
+// The offer of a cooled block and the addition of a new one got no answer,
+// and the next round finds the record changed. One that no longer commits
+// is abandoned: the block stays Cooling, or is not stored.
+func TestOfferAfterRecordChange(t *testing.T) {
+	for _, add := range []bool{false, true} {
+		t.Run(fmt.Sprintf("add %t", add), func(t *testing.T) {
+			eachRecordChange(t, func(t *testing.T, confirmed, commits bool, change func(*testNode)) {
+				tn := newServedNode(t)
+				relax, committed := tn.FinishCooling, func() bool { return tn.block(t).State != "Cooling" }
+				if add {
+					eo := tn.record()
+					b := grow(t, eo, 20256, 1)
+					tn.restore(eo)
+					relax, committed = tn.AddBlocks, func() bool { _, ok := tn.stored(t, endpoint.DeviceName(b)); return ok }
+				} else {
+					tn.cooling(t, 5)
+					tn.Boottime = func() int64 { return 42 + int64(CoolingTime) }
+					if err := tn.Reconcile.SyncTightenings(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				tn.api.lostCAS = 1
+				if err := relax(t.Context()); !errors.Is(err, reconcile.ErrUnknown) {
+					t.Fatalf("first round: %v, want an unknown CAS outcome", err)
+				}
+				if confirmed {
+					tn.confirmOpen(t)
+				}
+				change(tn)
+				err := errors.Join(tn.Reconcile.SyncTightenings(t.Context()), tn.FinishCooling(t.Context()))
+				if (err == nil) != commits || committed() != commits {
+					t.Errorf("next round: %v, committed %t; want %t", err, committed(), commits)
+				}
+				if open := tn.openIntents(t); len(open) != 0 {
+					t.Errorf("open intents %+v, want none", open)
+				}
+			})
+		})
+	}
+}
+
+// A start after a transfer to this machine commits no grant that took effect
+// before it. The next one starts the new record, with the block Quarantined.
+func TestStartAfterTransferDropsGrant(t *testing.T) {
+	for _, confirmed := range []bool{false, true} {
+		tn := newServedNode(t)
+		tn.api.lostCAS = 1
+		if _, err := tn.prepare(t); !errors.Is(err, reconcile.ErrUnknown) {
+			t.Fatalf("Prepare: %v, want an unknown CAS outcome", err)
+		}
+		if confirmed {
+			tn.confirmOpen(t)
+		}
+		tn.transferHere()
+		tn.Reconcile.Incarnation = 2 // as Run reads it
+		if err := tn.reconcileStart(t.Context(), tn.record()); !errors.Is(err, reconcile.ErrRetry) {
+			t.Errorf("confirmed %t: start: %v, want a retry", confirmed, err)
+		}
+		if err := tn.reconcileStart(t.Context(), tn.record()); err != nil {
+			t.Errorf("confirmed %t: next start: %v", confirmed, err)
+		}
+		var granted bool
+		err := tn.Ledger.view(func(tx *ledgerTx) (err error) { _, granted, err = tx.tx.Claim(state.Granted, testUID); return err })
+		g, gerr := tn.gen(t)
+		if b := tn.block(t); errors.Join(err, gerr) != nil || granted || g.Incarnation != 2 || b.State != "Quarantined" {
+			t.Errorf("confirmed %t: granted %t, incarnation %d, block %s, %v; want no grant, 2 and Quarantined",
+				confirmed, granted, g.Incarnation, b.State, errors.Join(err, gerr))
+		}
+	}
+}
+
+// A Confirmed initialization commits also below an unacked conflict.
+func TestResumeInitialization(t *testing.T) {
+	tn := newServedNode(t)
+	tn.transferHere()
+	tn.api.lostCAS = 1
+	if err := tn.reconcileRound(t.Context()); !errors.Is(err, reconcile.ErrUnknown) {
+		t.Fatalf("round after the transfer: %v, want an unknown CAS outcome", err)
+	}
+	in := tn.confirmOpen(t)
+	eo := tn.record()
+	eo.Status.Conflicts = []v1alpha1.Conflict{{NodeName: "worker-b", Reason: "ForeignMachine"}}
+	tn.restore(eo)
+	if err := tn.complete(t.Context(), in); err != nil || len(tn.openIntents(t)) != 0 {
+		t.Errorf("complete: %v, open intents %+v; want it committed", err, tn.openIntents(t))
+	}
 }
