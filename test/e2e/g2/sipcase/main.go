@@ -44,9 +44,10 @@ limitations under the License.
 // by this machine's clock, while steps.jsonl has the VM's. The UAs'
 // outputs come at the end. OUT also gets the run ID in run-id, and the
 // topology in topology.json, without relays, as Kamailio picks the relay.
-// With -registrar, which does not go with -calls, both UAs register there
-// by their names and send it their calls in Kamailio's place, and the
-// caller calls -number.
+// With -kamailio the UAs send their SIP to Kamailio there, not on cp.
+// With -registrar, which goes with neither -calls nor -kamailio, both UAs
+// register there by their names and send it their calls in Kamailio's
+// place, and the caller calls -number.
 //
 // query sends the RTPengine query of call -call to the relay whose gate
 // listens at -relay, with the gate's keys -claim and -epoch, by running
@@ -72,7 +73,7 @@ limitations under the License.
 //
 //	sipcase kind -network NAME -subnet CIDR -kamailio IP -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-a-ua ua-a] [-b-ua ua-b] [-limit 3m]
 //	sipcase lab -ssh SSH_DIR -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-calls FILE] [-a-ua ua-a] [-b-ua ua-b] [-rtp PORT] [-run ID] [-beside ID]... [-limit 3m]
-//	            [-registrar IP -realm REALM -password PASSWORD -number NUMBER]
+//	            [-kamailio IP] [-registrar IP -realm REALM -password PASSWORD -number NUMBER]
 //	sipcase query -capture PCAP -relay IP:PORT -claim UID -epoch EPOCH -call ID -out DIR NGQUERY [ARG]...
 //	sipcase judge -oracle SHA256 -env ENV m06-hold|m06-long|m08|m09|m09-change|m09-refused|m09-restart|m13|m14|m19|ng13|ng14|ng15 DIR
 package main
@@ -96,7 +97,7 @@ import (
 
 const usage = `usage: sipcase kind -network NAME -subnet CIDR -kamailio IP -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-a-ua ua-a] [-b-ua ua-b] [-limit 3m]
        sipcase lab -ssh SSH_DIR -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-calls FILE] [-a-ua ua-a] [-b-ua ua-b] [-rtp PORT] [-run ID] [-beside ID]... [-limit 3m]
-                   [-registrar IP -realm REALM -password PASSWORD -number NUMBER]
+                   [-kamailio IP] [-registrar IP -realm REALM -password PASSWORD -number NUMBER]
        sipcase query -capture PCAP -relay IP:PORT -claim UID -epoch EPOCH -call ID -out DIR NGQUERY [ARG]...
        sipcase judge -oracle SHA256 -env ENV m06-hold|m06-long|m08|m09|m09-change|m09-refused|m09-restart|m13|m14|m19|ng13|ng14|ng15 DIR
 SSH_DIR is an absolute path.`

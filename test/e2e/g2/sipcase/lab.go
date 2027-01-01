@@ -58,6 +58,7 @@ func labMain(ctx context.Context, args []string, stderr io.Writer) int {
 	caller := fs.String("a-ua", "ua-a", "")
 	callee := fs.String("b-ua", "ua-b", "")
 	rtp := fs.Uint("rtp", 0, "")
+	kamailio := fs.String("kamailio", "", "")
 	registrar := fs.String("registrar", "", "")
 	realm := fs.String("realm", "", "")
 	password := fs.String("password", "", "")
@@ -82,11 +83,19 @@ func labMain(ctx context.Context, args []string, stderr io.Writer) int {
 		}
 		login = labLogin{ip, *realm, *password, *number}
 	}
+	var proxy netip.Addr
+	if *kamailio != "" {
+		var err error
+		if proxy, err = netip.ParseAddr(*kamailio); err != nil || login.registrar.IsValid() {
+			_, _ = fmt.Fprintln(stderr, usage)
+			return 2
+		}
+	}
 	dir, err := filepath.Abs(*out)
 	if err == nil {
 		s := lab.SSH{User: "dravoip", Key: filepath.Join(*sshDir, "id_ed25519"), KnownHosts: filepath.Join(*sshDir, "known_hosts")}
 		err = labCall(ctx, lab.LocalExec(), s, dir, *sipua, labOptions{caller: *caller, callee: *callee,
-			scripts: map[string]string{*caller: *a, *callee: *b}, calls: *calls, rtp: uint16(*rtp), runID: *runID, beside: beside, limit: *limit, login: login}, stderr)
+			scripts: map[string]string{*caller: *a, *callee: *b}, calls: *calls, rtp: uint16(*rtp), runID: *runID, beside: beside, limit: *limit, login: login, kamailio: proxy}, stderr)
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "sipcase: %v\n", err)
@@ -97,8 +106,8 @@ func labMain(ctx context.Context, args []string, stderr io.Writer) int {
 
 // labOptions are the call that lab's flags ask for: each UA's script,
 // empty for none, or the file of the caller's scripts of many calls, the
-// RTP port of both UAs, 0 for their own, and the runs whose containers may
-// be on their VMs.
+// RTP port of both UAs, 0 for their own, the runs whose containers may be on
+// their VMs, and Kamailio's address, if not G0b's.
 type labOptions struct {
 	caller, callee string
 	scripts        map[string]string
@@ -108,6 +117,7 @@ type labOptions struct {
 	beside         []string
 	limit          time.Duration
 	login          labLogin
+	kamailio       netip.Addr
 }
 
 // A labLogin, if set, has both UAs register at registrar as their names,
@@ -126,6 +136,9 @@ func (o labOptions) topology() (t topology.Topology, called string, err error) {
 		t = g2.LabTopology()
 	}
 	t.Relays, t.Sets = nil, nil
+	if o.kamailio.IsValid() {
+		t.Kamailio.IP = o.kamailio
+	}
 	for i, ua := range t.UAs {
 		if o.rtp != 0 && (ua.Name == o.caller || ua.Name == o.callee) {
 			t.UAs[i].RTPPort = o.rtp
