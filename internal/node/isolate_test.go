@@ -222,6 +222,37 @@ func TestIsolateBadRetiredEntry(t *testing.T) {
 	}
 }
 
+// A block that state.db holds and the record does not list is isolated with
+// the others, and its relay is killed.
+func TestIsolateUnlistedBlock(t *testing.T) {
+	for _, row := range []int{3, 7, 10, 13} {
+		for _, start := range []bool{false, true} {
+			t.Run(fmt.Sprintf("row %d, start %t", row, start), func(t *testing.T) {
+				tn := newStartNode(t)
+				eo, _ := grownEO(t, 20256)
+				tn.api.eo.Spec = eo.Spec
+				tn.toRow(t, row)
+				tn.api.eo.Spec.Blocks = tn.api.eo.Spec.Blocks[1:]
+				relay := tn.relayOnGate(t)
+				run := tn.reconcileRound
+				if start {
+					run = func(ctx context.Context) error { return tn.reconcileStart(ctx, tn.record()) }
+				}
+				err := run(t.Context())
+				if _, refused := errors.AsType[*RowError](err); refused != (start && row == 3) || !refused && err != nil {
+					t.Error(err)
+				}
+				checkKilled(t, relay)
+				for _, name := range []string{testBlock, eo.Spec.Blocks[1].Name} {
+					if b, ok := tn.stored(t, name); !ok || b.State != "Quarantined" {
+						t.Errorf("block %s %q, stored %t; want Quarantined", name, b.State, ok)
+					}
+				}
+			})
+		}
+	}
+}
+
 // The relay on the gateIngress of an entry that does not parse is killed
 // while state.db holds no block, and none is stored for the entry.
 func TestKillHolderOfBadEntry(t *testing.T) {
