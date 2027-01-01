@@ -30,6 +30,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 )
 
@@ -533,11 +534,21 @@ func lostFiles(dir string) (lost []string) {
 	if err != nil {
 		lost = append(lost, "node-killed.log: "+err.Error())
 	}
-	var records any
-	if err := readJSON(filepath.Join(dir, "endpointownerships-after.json"), &records); err != nil {
+	if err := recordsIn(dir, "endpointownerships-after.json"); err != nil {
 		lost = append(lost, err.Error())
 	}
 	return lost
+}
+
+// recordsIn reads dir's file name, a list of the EndpointOwnerships, which
+// is never empty.
+func recordsIn(dir, name string) error {
+	var records v1alpha1.EndpointOwnershipList
+	err := readList(filepath.Join(dir, name), &records)
+	if err == nil && len(records.Items) == 0 {
+		err = errors.New(name + " has no EndpointOwnership")
+	}
+	return err
 }
 
 // watchedIn reads the watch in dir's file name, which is never empty.

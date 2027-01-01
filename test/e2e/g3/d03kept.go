@@ -191,8 +191,7 @@ func d03Kept(dir string) ([]g1.Observation, error) {
 	var nodes corev1.PodList
 	keep(readJSON(filepath.Join(dir, "node-pods.json"), &nodes))
 	for _, f := range []string{"endpointownerships-before.json", "endpointownerships-after.json"} {
-		var records v1alpha1.EndpointOwnershipList
-		keep(readList(filepath.Join(dir, f), &records))
+		keep(recordsIn(dir, f))
 	}
 	variant, err := os.ReadFile(filepath.Join(dir, "variant"))
 	keep(err)

@@ -47,7 +47,7 @@ func runD03Kept(t *testing.T, group, failing string) (string, string) {
 *"get pods -n voip-ns1 -o json"*) echo '{"items": [`+at1+`}]}' ;;
 *"get blockquarantines"*) echo '{"kind": "List", "items": [{"spec": {"node": "worker-a", "block": "b"}}, {"spec": {"node": "worker-b", "block": "b"}}]}' ;;
 *"get setauthorities"*) echo '{"items": [{"spec": {"claimUID": "uid-1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
-*"get endpointownerships"*) echo '{"kind": "List", "items": []}' ;;
+*"get endpointownerships"*) echo '{"kind": "List", "items": [{"kind": "EndpointOwnership"}]}' ;;
 *"resourceClaimStatuses"*) echo claim ;;
 *"get "*"resourceclaim "*) echo '{"metadata": {"uid": "uid-1"}, "status": {"allocation": {"devices": {"results": [{"device": "b"}]}}}}' ;;
 *"create -f -") cat >/dev/null ;;

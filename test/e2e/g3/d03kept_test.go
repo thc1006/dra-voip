@@ -121,8 +121,8 @@ func writeKept(t *testing.T) string {
 		"worker-a/fault-hits.log":        "create/after-open kill\ncreate/before-rename kill\n",
 		"node-pods.json":                 `{"items": [{"spec": {"nodeName": "worker-a"}, "status": {"containerStatuses": [{"restartCount": 3}]}}]}`,
 		"blockquarantines.json":          `{"kind": "List", "items": [{"spec": {"node": "worker-a", "block": "b"}}]}`,
-		"endpointownerships-before.json": `{"kind": "List", "items": []}`,
-		"endpointownerships-after.json":  `{"kind": "List", "items": []}`,
+		"endpointownerships-before.json": `{"kind": "List", "items": [{"kind": "EndpointOwnership"}]}`,
+		"endpointownerships-after.json":  `{"kind": "List", "items": [{"kind": "EndpointOwnership"}]}`,
 	})
 	var versions []any
 	for _, s := range kept()[0].Slices {
@@ -184,7 +184,8 @@ func TestD03KeptFiles(t *testing.T) {
 			t.Errorf("with %s empty the run is %s, want INVALID", f, v)
 		}
 	}
-	for f, text := range map[string]string{"variant": "other\n", "worker-a/faults.json": `[{"point": "create/after-open", "action": "kill", "count": 1}]`} {
+	for f, text := range map[string]string{"variant": "other\n", "worker-a/faults.json": `[{"point": "create/after-open", "action": "kill", "count": 1}]`,
+		"endpointownerships-before.json": `{"kind": "List", "items": []}`, "endpointownerships-after.json": `{"kind": "List", "items": []}`} {
 		dir := writeKept(t)
 		keptFiles(t, dir, map[string]string{f: text})
 		if v := keptVerdict(t, dir); v != "INVALID" {
