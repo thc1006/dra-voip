@@ -322,6 +322,16 @@ func (s *Session) Frame(g *Grant, send func() error) error {
 	return nil
 }
 
+// Heard logs what became of the caller's command: accepted, rejected or failed.
+func (s *Session) Heard(result string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return errClosed
+	}
+	return s.note("speech-"+result, nil)
+}
+
 // Interrupt ends the turn and its reply and begins the next turn.
 func (s *Session) Interrupt() error {
 	s.mu.Lock()

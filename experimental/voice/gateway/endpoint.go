@@ -48,12 +48,17 @@ type Endpoint struct {
 	Audio      [][]byte // 20 ms of PCMU each
 	EvenAudio  [][]byte // in place of Audio in the even turns, or nil
 	Worker     voice.Backend
-	Budget     time.Duration // for a worker's reply
+	Recognize  Recognizer    // of the caller's command, or nil to reply at once
+	Budget     time.Duration // for a worker's reply, and Recognize before it
 	Ring       time.Duration // before the answer, for a caller that cancels
 	Linger     time.Duration // after the call, to answer repeated requests
 	Answered   string        // directory of the calls answered, or none
 	Session    voice.Config
 }
+
+// Recognizer reports whether the PCM at 8 kHz, which the caller said, is the
+// command to reply to.
+type Recognizer func(ctx context.Context, pcm []int16) (bool, error)
 
 type datagram struct {
 	data []byte
@@ -103,6 +108,11 @@ type call struct {
 	waiting  bool // for the last attempt
 	paused   bool // while the caller speaks
 	caller   speech
+
+	command     command
+	recognizing sync.WaitGroup
+	recognized  chan string // accepted, rejected or failed
+	deadline    time.Time   // of the reply to the command
 }
 
 // Serve returns nil once the caller hung up or canceled, or took the refusal of
@@ -171,13 +181,14 @@ func (e *Endpoint) Serve(ctx context.Context) (err error) {
 func newCall(e *Endpoint) *call {
 	var b [18]byte
 	_, _ = rand.Read(b[:]) // never fails
-	return &call{Endpoint: e, tag: hex.EncodeToString(b[:8]),
+	return &call{Endpoint: e, tag: hex.EncodeToString(b[:8]), recognized: make(chan string, 1),
 		out: stream{conn: e.Media, seq: binary.BigEndian.Uint16(b[8:]), ts: binary.BigEndian.Uint32(b[10:]), ssrc: binary.BigEndian.Uint32(b[14:])}}
 }
 
 // close ends the session and waits for the worker calls, which may have a
-// kubectl-ate to stop.
+// kubectl-ate to stop, and for Recognize.
 func (c *call) close() error {
+	c.recognizing.Wait()
 	for _, a := range c.attempts {
 		a.Stop()
 		a.Wait()
@@ -206,11 +217,16 @@ func (c *call) request(ctx context.Context, r request) (err error) {
 		if c.session, err = voice.Open(c.Session); err != nil {
 			return err
 		}
-		return c.begin(ctx)
+		if c.Recognize != nil {
+			return nil
+		}
+		return c.begin(ctx, c.Budget)
 	case r.method == "BYE" && r.seq > c.invite.seq:
 		if c.session != nil {
 			err = c.session.Hangup()
-			c.attempts[len(c.attempts)-1].Stop()
+		}
+		if n := len(c.attempts); n > 0 {
+			c.attempts[n-1].Stop()
 		}
 		c.ended = true
 		return errors.Join(err, sendUDP(c.SIP, sipua.Reply(r.Msg, "200 OK", "", "", "").Bytes(), c.Proxy))
@@ -285,8 +301,8 @@ func (c *call) respond(status, contact, sdp string) error {
 }
 
 // begin asks a worker for the reply of the turn.
-func (c *call) begin(ctx context.Context) error {
-	a, err := c.session.Begin(ctx, c.Worker, c.Budget)
+func (c *call) begin(ctx context.Context, budget time.Duration) error {
+	a, err := c.session.Begin(ctx, c.Worker, budget)
 	if err != nil {
 		return err
 	}
@@ -295,9 +311,47 @@ func (c *call) begin(ctx context.Context) error {
 	return nil
 }
 
+// recognize has the command looked at while the call goes on.
+func (c *call) recognize(ctx context.Context, pcm []int16) {
+	c.deadline = time.Now().Add(c.Budget)
+	c.recognizing.Go(func() {
+		ctx, cancel := context.WithDeadline(ctx, c.deadline)
+		defer cancel()
+		ok, err := c.Recognize(ctx, pcm)
+		switch {
+		case err != nil:
+			c.recognized <- "failed"
+		case ok:
+			c.recognized <- "accepted"
+		default:
+			c.recognized <- "rejected"
+		}
+	})
+}
+
+// decide begins the one turn of a call with Recognize if the command is
+// accepted. Else the call goes on without a reply.
+func (c *call) decide(ctx context.Context) error {
+	select {
+	case result := <-c.recognized:
+		if err := c.session.Heard(result); err != nil || result != "accepted" {
+			return err
+		}
+		return c.begin(ctx, time.Until(c.deadline))
+	default:
+		return nil
+	}
+}
+
 // hear stops the reply when the caller speaks, and begins the next turn when
-// the caller is quiet again.
+// the caller is quiet again. With Recognize it waits for the command instead.
 func (c *call) hear(ctx context.Context, packet []byte) error {
+	if c.Recognize != nil {
+		if pcm := c.command.add(packet); pcm != nil {
+			c.recognize(ctx, pcm)
+		}
+		return nil
+	}
 	begins, ends := c.caller.add(packet)
 	if begins && !c.paused {
 		if err := c.session.Interrupt(); err != nil {
@@ -309,7 +363,7 @@ func (c *call) hear(ctx context.Context, packet []byte) error {
 		return nil
 	}
 	if ends && c.paused {
-		return c.begin(ctx)
+		return c.begin(ctx, c.Budget)
 	}
 	return nil
 }
@@ -327,6 +381,9 @@ func (c *call) tick(ctx context.Context, now time.Time) error {
 	}
 	if c.session == nil {
 		return c.repeatAnswer(now)
+	}
+	if len(c.attempts) == 0 {
+		return c.decide(ctx)
 	}
 	a := c.attempts[len(c.attempts)-1]
 	if len(c.out.frames) > 0 {
