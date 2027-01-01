@@ -115,7 +115,8 @@ func (r *rtpengine) settledLog(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = c.Close() }()
+	// Open until the test ends, so that no later call gets this port.
+	t.Cleanup(func() { _ = c.Close() })
 	if _, err := fmt.Fprintf(c, "%d d7:command4:liste", time.Now().UnixNano()); err != nil {
 		t.Fatal(err)
 	}
