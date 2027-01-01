@@ -1,0 +1,93 @@
+# A voice worker for synthetic calls
+
+This experiment has a lab endpoint answer one call and play a short reply when
+a separate worker suggests it. Only the endpoint sends audio. A worker gets a
+turn over HTTP and returns text. It gets no address of the relay, no control
+socket, no journal, no claim and no Kubernetes credential. Nothing here is part
+of the DRA driver, and nothing runs unless you start it.
+
+By default the endpoint is in shadow mode: it logs what it would play and sends
+no audio.
+
+## Try it on one machine
+
+This needs Linux, the Go version in go.mod and Python 3.10 or later.
+
+```sh
+B=$(mktemp -d)
+CGO_ENABLED=0 go build -o "$B/" ./experimental/voice/cmd/...
+python3 -B experimental/voice/demo.py --bin "$B"
+```
+
+The demo starts `voice-worker` and `voice-gateway` on loopback and plays the
+proxy, the caller and the relay itself. It expects no RTP from the shadow call,
+and 30 packets and a clean hang-up from the live one. It prints one JSON object
+per call. CI does not run it, nor its test, `experimental/voice/test_demo.py`.
+
+## Call it through the lab proxy
+
+This call has not been tried in the lab yet. Use private IPv4 addresses without
+NAT, and peers that only the lab can reach. The gateway takes SIP from the
+address in `-proxy` only, and sends RTP only to `-relay` within `-port-min` and
+`-port-max`. That is a check of the address and no authentication, so never let
+it answer public calls. The addresses below are examples.
+
+```sh
+"$B/voice-worker" -http 127.0.0.1:18642
+```
+
+In another shell with the same `B`:
+
+```sh
+"$B/voice-gateway" -sip 10.42.0.21:5060 -proxy 10.42.0.10:5060 \
+  -rtp 10.42.0.21:4000 -relay 10.42.0.11 -port-min 20000 -port-max 20255 \
+  -extension 9910 -worker http://127.0.0.1:18642 >shadow.jsonl
+```
+
+Call `sip:9910@10.42.0.21:5060` through the proxy with one sendrecv RTP/AVP
+stream that offers PCMU, and hang up with BYE. Add `-live` to send the audio.
+The reply is a 660 Hz tone of 600 ms, or the file of `-wav`: 8 kHz mono PCM16,
+1 to 500 whole frames of 20 ms. The fallback is a 440 Hz tone of 240 ms.
+
+The gateway handles one call and then exits. It knows INVITE, ACK and BYE. It
+has no CANCEL, re-INVITE, RTCP, SRTP, ICE or session timer. A request that it
+does not take gets no response, and neither does an INVITE that it refuses or a
+second BYE. If it ends before the caller hangs up, by an error or by `-limit`,
+it sends no BYE.
+
+When the caller's audio has three loud frames in a row, the reply stops. After
+ten quiet ones the next turn begins. Only the first RTP source (SSRC) of the
+caller counts, and packets that come again do not. This works for test tones and
+was not tried with speech.
+
+### With an Agent Substrate Actor
+
+In place of `-worker`, name an existing Actor that runs `voice-worker`:
+
+```sh
+  -actor "$ACTOR" -uid "$ACTOR_UID" -atespace "$SPACE" \
+  -namespace voice-workers -pool "$POOL" -runtime gvisor -budget 10s
+```
+
+The gateway then runs `kubectl-ate` with the kubeconfig of its host, and resumes
+the Actor if it is suspended. `kubectl-ate` runs five times before a reply, and
+eight times if it has to resume the Actor, so the default `-budget` of 500 ms is
+probably too short. The requirements are in the [Substrate
+notes](substrate/README.md).
+
+## What a start means
+
+* Each answered call is a new session with a random ID. A turn has one reply,
+  from the worker or the fallback, and a send that failed uses it up too.
+* A worker's reply counts only for the latest grant, from the worker the grant
+  names, and before its deadline. The deadline is checked once more after the
+  log of the intent is written and right before the first packet. The time of
+  that check is the `At` of the `start` event.
+* The deadline does not bound when the packet leaves. The process can lose the
+  CPU between the check and the send.
+* The state is in memory. After a restart the call is lost, and the log is not
+  read back.
+* For an Actor, the gateway compares UID, activation and worker before and
+  after the request. A change after the last read goes unnoticed.
+* A successful send means that the kernel took the packet. Whether the caller
+  heard it has to be measured at the receiver.
