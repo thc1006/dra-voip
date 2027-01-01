@@ -40,6 +40,7 @@ type fakePartitions struct {
 	rv     int
 	writes int
 	meddle func(*fakePartitions)
+	down   string // the next call of this method fails with errDown
 }
 
 var apResource = schema.GroupResource{Group: "dra.voip", Resource: "addresspartitions"}
@@ -51,7 +52,18 @@ func (f *fakePartitions) put(ap *v1alpha1.AddressPartition) {
 	f.items[ap.Name] = ap
 }
 
+func (f *fakePartitions) fails(method string) bool {
+	if method != f.down {
+		return false
+	}
+	f.down = ""
+	return true
+}
+
 func (f *fakePartitions) Get(_ context.Context, name string) (*v1alpha1.AddressPartition, error) {
+	if f.fails("Get") {
+		return nil, errDown
+	}
 	if ap, ok := f.items[name]; ok {
 		return ap.DeepCopy(), nil
 	}
@@ -59,6 +71,9 @@ func (f *fakePartitions) Get(_ context.Context, name string) (*v1alpha1.AddressP
 }
 
 func (f *fakePartitions) Create(_ context.Context, ap *v1alpha1.AddressPartition) (*v1alpha1.AddressPartition, error) {
+	if f.fails("Create") {
+		return nil, errDown
+	}
 	f.write()
 	if f.items[ap.Name] != nil {
 		return nil, apierrors.NewAlreadyExists(apResource, ap.Name)
@@ -68,6 +83,9 @@ func (f *fakePartitions) Create(_ context.Context, ap *v1alpha1.AddressPartition
 }
 
 func (f *fakePartitions) Update(_ context.Context, ap *v1alpha1.AddressPartition) (*v1alpha1.AddressPartition, error) {
+	if f.fails("Update") {
+		return nil, errDown
+	}
 	f.write()
 	if f.items[ap.Name].ResourceVersion != ap.ResourceVersion {
 		return nil, apierrors.NewConflict(apResource, ap.Name, nil)
@@ -192,6 +210,26 @@ func TestAddBlockRace(t *testing.T) {
 		added, err := AddBlock(t.Context(), f, nil, &Claimer{Partitions: parts}, out, recA)
 		if added != nil || err == nil || !strings.Contains(err.Error(), "of "+recB) || f.updates != 0 {
 			t.Errorf("%s: added %d blocks, %v, %d record updates; want recB's range named and nothing written", name, len(added), err, f.updates)
+		}
+	}
+}
+
+// Without the claim of its ports no block is added, and add-block run again
+// on a record that has its blocks fails too.
+func TestAddBlockClaimFails(t *testing.T) {
+	other := v1alpha1.AddressRange{First: 40000, Last: 40003, Record: recB}
+	for method, ranges := range map[string][]v1alpha1.AddressRange{"Get": nil, "Create": nil, "Update": {other}} {
+		for _, again := range []bool{false, true} {
+			out, f := sharedCluster(t)
+			if again {
+				f.records[recA].Blocks = slices.Clone(out.Records[0].Blocks)
+			}
+			parts := newPartitions(ranges...)
+			parts.down = method
+			added, err := AddBlock(t.Context(), f, nil, &Claimer{Partitions: parts}, out, recA)
+			if added != nil || !errors.Is(err, errDown) || f.updates != 0 {
+				t.Errorf("%s fails, run again %t: added %d, %v, %d updates; want nothing written and %v", method, again, len(added), err, f.updates, errDown)
+			}
 		}
 	}
 }
@@ -395,18 +433,12 @@ func (c *getClient) Get(ctx context.Context, name string) (*Record, error) {
 	return c.fakeClient.Get(ctx, name)
 }
 
-// noUpdate fails each Update, without a conflict.
-type noUpdate struct{ *fakePartitions }
-
-func (noUpdate) Update(context.Context, *v1alpha1.AddressPartition) (*v1alpha1.AddressPartition, error) {
-	return nil, errors.New("not written")
-}
-
 func TestReleaseRangeWriteFails(t *testing.T) {
 	out, f := sharedCluster(t)
 	e := out.Records[0].Blocks[0]
-	parts := noUpdate{newPartitions(rangeOf(e, recA))}
-	if ok, err := ReleaseRange(t.Context(), f, parts, recA, sharedIP, e.MediaFirst); ok || err == nil || !strings.Contains(err.Error(), "not written") {
+	parts := newPartitions(rangeOf(e, recA))
+	parts.down = "Update"
+	if ok, err := ReleaseRange(t.Context(), f, parts, recA, sharedIP, e.MediaFirst); ok || !errors.Is(err, errDown) {
 		t.Errorf("released %v, %v; want false and the write's error", ok, err)
 	}
 }
