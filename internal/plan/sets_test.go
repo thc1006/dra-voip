@@ -266,22 +266,23 @@ func TestAddSetsOneByOne(t *testing.T) {
 // also when the reads that the end of the wait cut off failed.
 func TestAddBlockWithoutAck(t *testing.T) {
 	for _, c := range []struct {
-		name string
-		cut  bool // reads after the first fail as the end of the wait does
-	}{{"reads", false}, {"reads cut off", true}} {
+		name     string
+		cut      bool // reads after the first fail as the end of the wait does
+		revision int64
+	}{{"reads", false, 0}, {"reads cut off", true, 0}, {"written but mismatched", false, 1}} {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				out, f := labCluster(t)
 				sets := &fakeSets{items: map[string]*v1alpha1.SetAuthority{}}
 				sets.read = func(sa *v1alpha1.SetAuthority) {
-					sa.Status = v1alpha1.SetAuthorityStatus{Revision: 0, ReadBack: "Mismatched"}
+					sa.Status = v1alpha1.SetAuthorityStatus{Revision: c.revision, ReadBack: "Mismatched"}
 					if c.cut {
 						sets.fail, sets.failErr = 1<<20, context.DeadlineExceeded
 					}
 				}
 				start := time.Now()
 				added, err := AddBlock(t.Context(), f, sets, nil, out, recA)
-				want := `set-1: no acknowledgement of revision 1 from the Kamailio executor, which wrote revision 0 read back "Mismatched"`
+				want := fmt.Sprintf(`set-1: no acknowledgement of revision 1 from the Kamailio executor, which wrote revision %d read back "Mismatched"`, c.revision)
 				if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), want) || added != nil || f.updates != 0 {
 					t.Errorf("added %d, %d updates, %v; want nothing written and %q", len(added), f.updates, err, want)
 				}
