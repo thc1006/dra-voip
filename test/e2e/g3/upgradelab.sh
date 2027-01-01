@@ -95,29 +95,12 @@ state() {
   media_flags "$1" || log "media_flags $1 is not whole"
 }
 
-# follow_kamailio UID writes the log of Kamailio's Pod UID to its end, and
-# fails when the Pod may stay: its container restarted or the read broke off.
-follow_kamailio() {
-  local pod got
-  pod=$(k get pods -n kamailio -l app.kubernetes.io/name=kamailio -o jsonpath='{.items[0].metadata.name}') || return
-  # In the foreground it stays in the script's process group, whose TERM ends it.
-  timeout --foreground 1800 kubectl --kubeconfig "$kc" logs -n kamailio "$pod" -c kamailio -f >"$out/kamailio-pods/$1.log" || return
-  got=$(k get pod -n kamailio "$pod" --ignore-not-found -o jsonpath='{.metadata.uid} {.metadata.deletionTimestamp}') || return
-  [[ $got != "$1 " ]]
-}
-
-call="" follower=""
-stop_follower() {
-  [[ -n $follower ]] || return 0
-  { pkill -TERM -P "$follower"; kill "$follower"; wait "$follower"; } 2>/dev/null || true
-  follower=
-}
-
+call=""
 # during STEP HELM_ARG... runs helm with HELM_ARGs during a call, then writes
 # the cluster's state after the call as STEP. A helm or a call that fails is
 # judged, so the run goes on.
 during() {
-  local seen media="" rc=0 uid restarts next whole=cut side=from
+  local seen media="" rc=0 uid restarts next side=from
   [[ $1 != rollback ]] || side=to
   log "the $1 during a call"
   read -r uid restarts _ < <(kamailio_restarts) || fail "no Kamailio Pod before the $1"
@@ -157,10 +140,8 @@ during() {
   if [[ $next == "$uid" ]]; then
     stop_follower
   else
-    if [[ -n $follower ]] && wait "$follower" && [[ $restarts == 0 ]]; then whole=whole; fi
-    echo "$uid $next $whole" >>"$out/kamailio-pods.txt"
+    follow_end "$uid" "$restarts" "$next"
   fi
-  follower=
   mark "$1-set"
 }
 
