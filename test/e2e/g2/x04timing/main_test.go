@@ -52,7 +52,7 @@ func TestPlan(t *testing.T) {
 
 func TestUsage(t *testing.T) {
 	for _, args := range [][]string{{}, {"-evidence=e"}, {"-stage=s"}, {"-evidence=e", "-stage=s", "-series=0"}, {"-evidence=e", "-stage=s", "-seed=0"},
-		{"-evidence=e", "-stage=s", "main"}} {
+		{"-evidence=e", "-stage=s", "main"}, {"-evidence=e", "-stage=s", "-report=r"}, {"-report=r", "main"}} {
 		if got := run(args, io.Discard, io.Discard); got != 2 {
 			t.Errorf("run(%q) = %d, want 2", args, got)
 		}

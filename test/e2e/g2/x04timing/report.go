@@ -17,8 +17,10 @@ limitations under the License.
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -55,13 +57,44 @@ type receipt struct {
 // result is what the report has of a run. Excluded says why a run has no
 // times.
 type result struct {
-	Run      int                  `json:"run"`
-	Series   int                  `json:"series"`
-	Seed     uint64               `json:"seed"`
-	RunID    runjson.RunID        `json:"runID,omitempty"`
-	Verdict  runjson.VerdictValue `json:"verdict,omitempty"`
-	Excluded string               `json:"excluded,omitempty"`
-	Times    *x04.Times           `json:"timesNS,omitempty"`
+	Run       int                  `json:"run"`
+	Series    int                  `json:"series"`
+	Seed      uint64               `json:"seed"`
+	RunID     runjson.RunID        `json:"runID,omitempty"`
+	Verdict   runjson.VerdictValue `json:"verdict,omitempty"`
+	Excluded  string               `json:"excluded,omitempty"`
+	Times     *x04.Times           `json:"timesNS,omitempty"`
+	Intervals map[string]int64     `json:"intervalsNS,omitempty"`
+}
+
+type report struct {
+	Study     study            `json:"study"`
+	Runs      []result         `json:"runs"`
+	Intervals map[string]stats `json:"intervalsNS,omitempty"`
+}
+
+// stats are the order statistics of 20 values: p95 by nearest rank is the
+// 19th.
+type stats struct {
+	Min    int64 `json:"min"`
+	Median int64 `json:"median"`
+	P95    int64 `json:"p95"`
+	Max    int64 `json:"max"`
+}
+
+func intervals(t x04.Times) map[string]int64 {
+	return map[string]int64{
+		"cleaningToFirstWindow":      t.FirstWindow - t.Cleaning,
+		"lastWindowToCooling":        t.Cooling - t.LastWindow,
+		"cleaningToCooling":          t.Cooling - t.Cleaning,
+		"coolingToAvailable":         t.Available - t.Cooling,
+		"availableToPrepared":        t.Prepared - t.Available,
+		"availableToPrepareResult":   t.PrepareResult - t.Available,
+		"availableToStarting":        t.Starting - t.Available,
+		"availableToAuthorizeResult": t.AuthorizeResult - t.Available,
+		"availableToServing":         t.Serving - t.Available,
+		"cleaningToServing":          t.Serving - t.Cleaning,
+	}
 }
 
 // hashes returns the SHA-256 of each file under dir, by its path there.
@@ -88,7 +121,7 @@ func (s study) read(dir string, n int) result {
 		r.Excluded = g0a.MaskText(dir, err.Error())
 		return r
 	}
-	r.Times = &t
+	r.Times, r.Intervals = &t, intervals(t)
 	return r
 }
 
@@ -133,4 +166,44 @@ func (s study) times(dir string, r *result) (x04.Times, error) {
 		return x04.Times{}, errors.New("the run had no netem")
 	}
 	return x04.ReadTimes(dirRun)
+}
+
+// readReport reports on the study in the evidence directory dir. Unless
+// every run has its times, the report has no Intervals and the error says
+// how many have.
+func readReport(dir string) (report, error) {
+	var rep report
+	if err := g2.ReadJSON(dir, "study.json", &rep.Study); err != nil {
+		return rep, err
+	}
+	timed := 0
+	for n := range runs {
+		r := rep.Study.read(dir, n+1)
+		if r.Times != nil {
+			timed++
+		}
+		rep.Runs = append(rep.Runs, r)
+	}
+	if timed < runs {
+		return rep, fmt.Errorf("%d of %d runs have their times", timed, runs)
+	}
+	rep.Intervals = map[string]stats{}
+	for name := range rep.Runs[0].Intervals {
+		var v []int64
+		for _, r := range rep.Runs {
+			v = append(v, r.Intervals[name])
+		}
+		slices.Sort(v)
+		rep.Intervals[name] = stats{Min: v[0], Median: (v[9] + v[10]) / 2, P95: v[18], Max: v[19]}
+	}
+	return rep, nil
+}
+
+// writeReport writes the report on the study in dir to w, also when it is
+// not whole.
+func writeReport(w io.Writer, dir string) error {
+	rep, err := readReport(dir)
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return errors.Join(err, enc.Encode(rep))
 }

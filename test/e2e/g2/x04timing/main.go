@@ -17,9 +17,13 @@ limitations under the License.
 // Command x04timing measures how long the steps of X04's handover take, in
 // 20 runs of the variant main on the lab. Each run is a check by g3run with
 // the netem of the formal runs. x04timing prints the runs' commands and
-// runs none of them.
+// runs none of them. With -report it prints, as JSON, what the evidence
+// directory DIR of a study says of each run, and the statistics of the
+// intervals if every run has its times; else it exits 1.
 //
 // Usage: x04timing -evidence=DIR -stage=STAGE [-lab-state=DIR -runner=G3RUN -series=S -seed=SEED]
+//
+//	x04timing -report=DIR
 package main
 
 import (
@@ -65,11 +69,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&c.runner, "runner", filepath.Join(home, "g3run"), "g3run, built from test/e2e/g3/cmd/run")
 	fs.IntVar(&c.series, "series", 1, "the series of run 1")
 	fs.Uint64Var(&c.seed, "seed", 1, "the seed of run 1")
+	report := fs.String("report", "", "the evidence directory to report on")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if c.evidence == "" || c.stage == "" || c.series < 1 || c.seed < 1 || fs.NArg() > 0 {
-		_, _ = fmt.Fprintln(stderr, "usage: x04timing -evidence=DIR -stage=STAGE [-lab-state=DIR -runner=G3RUN -series=S -seed=SEED]")
+	if *report != "" && fs.NFlag() == 1 && fs.NArg() == 0 {
+		if err := writeReport(stdout, *report); err != nil {
+			_, _ = fmt.Fprintln(stderr, "x04timing:", err)
+			return 1
+		}
+		return 0
+	}
+	if *report != "" || c.evidence == "" || c.stage == "" || c.series < 1 || c.seed < 1 || fs.NArg() > 0 {
+		_, _ = fmt.Fprintln(stderr, "usage: x04timing -evidence=DIR -stage=STAGE [-lab-state=DIR -runner=G3RUN -series=S -seed=SEED]"+
+			" | x04timing -report=DIR")
 		return 2
 	}
 	for _, p := range []*string{&c.evidence, &c.stage, &c.labState, &c.runner} {
