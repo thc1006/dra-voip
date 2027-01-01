@@ -87,7 +87,10 @@ namespace out of `managedNamespaces` and on waiting for the DaemonSet's rollout,
 `2c1546c47d7cd35328da66c749fcb1944235e09be6b60919dcf926a2b7617713` for
 [Clearing a claim](#clearing-a-claim-that-kubelet-never-unprepares);
 [#2954](https://github.com/thc1006/dra-voip/issues/2954) asks for a lab run of each
-procedure as written.
+procedure as written. [Transferring an address](#transferring-an-address-to-a-new-machine)
+was followed in the lab too, at
+`4e183fbe9b90a5ddfc9c989a0db6cd9736e8dd1a330ea6814a95473186744e29`
+([docs/baselines/g3.md](baselines/g3.md#the-transfer-as-the-guide-has-it)).
 
 ## What to look at
 
@@ -882,9 +885,13 @@ Quarantined, so the old blocks are retired and new ones added.
    for it; a further transfer to it needs a new `-fencing-ref`.
 
 5. Wait for a quarantine with the reason `TransferInit` for each block of the record, from
-   the new owner's dra-voip-node. If none comes within a minute, delete that
-   dra-voip-node Pod; the DaemonSet starts another, which takes the transfer as it
-   starts. *Followed on kind; the quarantines came about a second after the transfer.*
+   the new owner's dra-voip-node. On a new machine that joined under the old machine's Node
+   name, that dra-voip-node exits at each start until the transfer, and kubelet waits longer
+   before each restart. It takes the transfer at its next start. If no quarantine comes
+   within a minute, delete that dra-voip-node Pod; the DaemonSet starts another, which takes
+   the transfer as it starts. *Followed on kind; the quarantines came about a second after
+   the transfer. In the lab, on a new machine with the old machine's Node name, they came
+   after about 2, 6 and 26 seconds.*
 
    Then wait until these two numbers are the same. dra-voip-node has then finished the
    transfer; a block added before that can be Quarantined with the others.
