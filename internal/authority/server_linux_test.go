@@ -124,6 +124,9 @@ func lstat(t *testing.T, path string) os.FileInfo {
 	return fi
 }
 
+// isPidfd reports whether fd is a pidfd of a running process.
+func isPidfd(fd int) bool { return unix.PidfdSendSignal(fd, 0, nil, 0) == nil }
+
 func TestServeCallerIsPeer(t *testing.T) {
 	dir := t.TempDir()
 	h := &callerHandler{caller: make(chan Caller, 1)}
@@ -132,7 +135,7 @@ func TestServeCallerIsPeer(t *testing.T) {
 	if rep := c.call(authorize); rep != (Reply{V: 1, Op: OpAuthorizeStart, Result: OK, Epoch: testEpoch}) {
 		t.Errorf("reply %+v", rep)
 	}
-	if got := <-h.caller; got.PID != os.Getpid() || got.Pidfd < 0 {
+	if got := <-h.caller; got.PID != os.Getpid() || !isPidfd(got.Pidfd) {
 		t.Errorf("caller %+v, want PID %d with a pidfd", got, os.Getpid())
 	}
 	// The connection stays for the next request.
@@ -339,13 +342,18 @@ func TestConnectionsCapped(t *testing.T) {
 	}
 }
 
-// pushHandler is fakeHandler that pushes testDrain to each caller as it
-// connects.
+// pushHandler is fakeHandler that pushes testDrain to each caller that is
+// this process, as it connects.
 type pushHandler struct{ fakeHandler }
 
 var testDrain = Push{V: 2, Push: PushDrainRequest, Epoch: testEpoch, DeadlineMs: 60000}
 
-func (h *pushHandler) Pushes(Caller) []Push { return []Push{testDrain} }
+func (h *pushHandler) Pushes(c Caller) []Push {
+	if c.PID != os.Getpid() || !isPidfd(c.Pidfd) {
+		return nil
+	}
+	return []Push{testDrain}
+}
 
 // push reads the next line as a push.
 func (c conn) push() Push {
@@ -379,6 +387,15 @@ func TestPush(t *testing.T) {
 	// Nothing came for the other PID: the next line is the reply.
 	if rep := c.call(authorize); rep.Result != OK {
 		t.Errorf("reply %+v", rep)
+	}
+	// Each connection of the PID gets it.
+	c2 := dial(t, dir)
+	c2.push()
+	s.Push(os.Getpid(), registered)
+	for i, c := range []conn{c, c2} {
+		if got := c.push(); got != registered {
+			t.Errorf("connection %d: push %+v, want %+v", i+1, got, registered)
+		}
 	}
 }
 
