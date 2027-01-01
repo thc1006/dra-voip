@@ -904,6 +904,48 @@ The last line that the runner prints has the verdict of the attempt, such as
   judged from these runs. The runner's last line and exit status leave its verdict out, so read
   it here.
 
+### The times of X04
+
+*Not yet run from this guide.* [test/e2e/g2/x04timing](../test/e2e/g2/x04timing) runs X04's `main`
+20 times with the G3 runner and reports how long the steps of the handover took. Build both on the
+development host, in the clone that made the stage, without changes in it:
+
+```
+for c in g3/cmd/run g2/x04timing; do
+  CGO_ENABLED=0 go build -o "_output/$(basename "$c")" "./test/e2e/$c"
+done
+scp _output/run <lab-host>:g3run
+scp _output/x04timing <lab-host>:x04timing
+```
+
+On the lab host, in a session that goes on when ssh drops, as above, and in the clone at the
+stage's commit, it prints the 20 commands and runs none. With `-execute` it runs them, each of
+which reverts the lab:
+
+```
+cd ~/dra-voip
+~/x04timing -stage=$HOME/d11-stage -evidence=$HOME/x04-timing
+sudo modprobe -a sch_netem sch_htb cls_u32
+mkdir -p ~/dra-voip-remote && touch ~/dra-voip-remote/QUIET
+~/x04timing -stage=$HOME/d11-stage -evidence=$HOME/x04-timing -execute
+rm ~/dra-voip-remote/QUIET
+```
+
+It stops at the first run that does not count, such as one that is not a PASS or whose times cannot
+be read. A run does not count either if the clone, the stage, the runner or the lab's build is not as
+it was at the start once the run has ended. The study does not go on with that directory later: start
+again with another. `run-<n>/runner.log` has what the G3 runner printed.
+
+After a first ^C it finishes the run in hand, which reverts the lab, and starts no other. A second
+one stops that run too. If you stopped a run, or the runner or the host died in the middle of one,
+revert the lab. After the study, unload with `sudo modprobe -r` the modules that were not loaded
+before.
+
+After the last run it prints the report, as JSON. `~/x04timing -report=$HOME/x04-timing` prints it
+again from the evidence, also of a study that stopped, with why a run does not count. The times are
+worker-a's time since boot, in nanoseconds, from the events that its dra-voip-node logged. The
+statistics of each interval are there only if all 20 runs count.
+
 ## Restoring the host
 
 `revert` leaves the lab at its base snapshot, and `down` removes it. What `down` leaves
@@ -914,7 +956,7 @@ below. *Not yet run from this guide.*
   build's records in `builds/`, and `persistent/`. `.cache/dra-voip-lab` holds the base
   image, `dra-voip-evidence` the evidence, and `dra-voip-suites`, `d11-stage` and
   `dra-voip-remote` what the runs above used, besides `plan.json`, the clone `dra-voip`,
-  `g3run`, `d08-stage`, `g3-evidence`, `g3-formal-1` and the directories you named for the
+  `g3run`, `x04timing`, `d08-stage`, `g3-evidence`, `g3-formal-1`, `x04-timing` and the directories you named for the
   runs' output. `dra-voip-d11` holds D11's plans and oracle, and what `d11.sh` collected in each
   run of D11-G1 and D11. The test copies that to the development host, except the directories
   `runs/<run>.host`, which have the lab host's own nftables rules, ip rules and routing table 52.
