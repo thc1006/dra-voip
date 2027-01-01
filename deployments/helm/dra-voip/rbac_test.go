@@ -136,7 +136,7 @@ func TestRBACExact(t *testing.T) {
 				"core/events create,patch", "dra.voip/endpointownerships get,list,watch", "dra.voip/endpointownerships/status update",
 				"dra.voip/relayepochs create,get,list,watch,delete", "dra.voip/relayepochs/status update",
 				"dra.voip/blockquarantines create,get,list", "dra.voip/holderreleases get,list", "dra.voip/holderreleases/status update",
-				"dra.voip/addresspartitions get"),
+				"dra.voip/addresspartitions get", "resource.k8s.io/resourceclaims list"),
 			"relay-a": nodeClaims,
 			"relay-b": nodeClaims,
 		},

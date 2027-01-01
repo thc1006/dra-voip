@@ -194,10 +194,13 @@ func TestInstall(t *testing.T) {
 	if code, body := e.As(nodeUser, nil, nil).Do(t, http.MethodGet, ledger, nil); code != http.StatusForbidden {
 		t.Errorf("dra-voip-node gets the ledger: %d %s, want 403", code, body)
 	}
-	// The node lists the claims of the managed namespaces only.
-	for ns, want := range map[string]int{managed: http.StatusOK, unmanaged: http.StatusForbidden} {
-		if code, body := nodeAs(e, "worker-a").Do(t, http.MethodGet, collection("resource.k8s.io/v1", "ResourceClaim", ns), nil); code != want {
-			t.Errorf("dra-voip-node lists the ResourceClaims of %s: %d %s, want %d", ns, code, body, want)
+	// The node lists the claims of every namespace, and gets only those of
+	// the managed ones.
+	for ns, want := range map[string]int{managed: http.StatusNotFound, unmanaged: http.StatusForbidden} {
+		claims := collection("resource.k8s.io/v1", "ResourceClaim", ns)
+		allowed(t, nodeAs(e, "worker-a"), http.MethodGet, claims, nil)
+		if code, body := nodeAs(e, "worker-a").Do(t, http.MethodGet, claims+"/none", nil); code != want {
+			t.Errorf("dra-voip-node gets a ResourceClaim of %s: %d %s, want %d", ns, code, body, want)
 		}
 	}
 	if code, body := e.Admin().Do(t, http.MethodGet, "/apis/dra.voip/v1alpha1/endpointownerships", nil); code != http.StatusOK {

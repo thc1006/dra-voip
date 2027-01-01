@@ -34,6 +34,10 @@ rules:
   - apiGroups: [dra.voip]
     resources: [holderreleases]
     verbs: [get, list]
+  # It clears a holder only if no namespace has the claim, managed or not.
+  - apiGroups: [resource.k8s.io]
+    resources: [resourceclaims]
+    verbs: [list]
   # Also with node.addressPartitions off, for a Pod that still runs with
   # --address-partitions during an upgrade.
   - apiGroups: [dra.voip]
