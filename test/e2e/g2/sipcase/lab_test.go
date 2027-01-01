@@ -224,6 +224,24 @@ func TestLabMoreUAs(t *testing.T) {
 	}
 }
 
+// With -kamailio both UAs send to Kamailio there.
+func TestLabKamailio(t *testing.T) {
+	o := labOptions{caller: "ua-c", callee: "ua-d", kamailio: netip.MustParseAddr("10.77.0.11")}
+	top, _, err := o.topology()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{o.caller, o.callee} {
+		ua, err := top.UA(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if args := strings.Join(labSpec(top, ua, "r1", false, false).Args, " "); !strings.Contains(args, " -proxy 10.77.0.11:5060 ") {
+			t.Errorf("%s runs %q, want the proxy 10.77.0.11:5060", name, args)
+		}
+	}
+}
+
 func TestLabUsage(t *testing.T) {
 	login := []string{"-ssh", "/s", "-sipua", "/sipua", "-out", t.TempDir(), "-registrar", "10.77.0.200", "-realm", "voip.test", "-password", "zq-secret", "-number", "1004"}
 	for _, k := range []string{"-registrar", "-realm", "-password", "-number"} {
@@ -232,8 +250,14 @@ func TestLabUsage(t *testing.T) {
 			t.Errorf("lab without %s: exit status %d, want 2", k, code)
 		}
 	}
-	if code := labMain(t.Context(), append(login, "-calls", "/calls.json"), io.Discard); code != 2 {
+	if code := labMain(t.Context(), append(slices.Clone(login), "-calls", "/calls.json"), io.Discard); code != 2 {
 		t.Errorf("lab with many calls through a registrar: exit status %d, want 2", code)
+	}
+	if code := labMain(t.Context(), append(slices.Clone(login), "-kamailio", "10.77.0.11"), io.Discard); code != 2 {
+		t.Errorf("lab with a registrar and Kamailio's address: exit status %d, want 2", code)
+	}
+	if code := labMain(t.Context(), append(slices.Clone(login[:6]), "-kamailio", "x"), io.Discard); code != 2 {
+		t.Errorf("lab with Kamailio's address x: exit status %d, want 2", code)
 	}
 }
 
