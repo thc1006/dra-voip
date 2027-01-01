@@ -17,8 +17,10 @@ limitations under the License.
 package gateway
 
 import (
+	"bytes"
 	"testing"
 
+	"github.com/thc1006/dra-voip/test/media/g711"
 	"github.com/thc1006/dra-voip/test/media/inject"
 )
 
@@ -82,4 +84,56 @@ func FuzzSpeech(f *testing.F) {
 			t.Errorf("one packet %x begins %v or ends %v the tone", p, begins, ends)
 		}
 	})
+}
+
+func TestCommand(t *testing.T) {
+	type packet struct {
+		n    int // its place in the stream
+		ssrc uint32
+	}
+	run := func(from, to int) (ps []packet) {
+		for n := from; n < to; n++ {
+			ps = append(ps, packet{n, 1})
+		}
+		return ps
+	}
+	for _, tc := range []struct {
+		name    string
+		packets []packet
+		begin   int // of the command, or -1 if none
+	}{
+		{"whole", run(0, 60), 0},
+		{"only the first", run(0, 130), 0},
+		{"too short", run(0, 59), -1},
+		{"gap", append(run(0, 59), run(60, 120)...), 60},
+		{"gap and too short", append(run(0, 59), run(60, 119)...), -1},
+		{"repeated packets", append(append(run(0, 30), run(0, 30)...), run(30, 60)...), 0},
+		{"other source", append(append(run(0, 30), packet{30, 2}), run(30, 60)...), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var c command
+			var got [][]int16
+			for _, p := range tc.packets {
+				// Numbers and timestamps wrap in the first packets.
+				b := inject.Packet(false, uint16(65530+p.n), uint32((p.n-3)*inject.Samples), p.ssrc, bytes.Repeat([]byte{byte(p.n)}, inject.Samples))
+				if pcm := c.add(b); pcm != nil {
+					got = append(got, pcm)
+				}
+			}
+			if tc.begin < 0 {
+				if len(got) != 0 {
+					t.Errorf("%d commands, want none", len(got))
+				}
+				return
+			}
+			if len(got) != 1 || len(got[0]) != commandFrames*inject.Samples {
+				t.Fatalf("%d commands, want one of %d frames", len(got), commandFrames)
+			}
+			for i, v := range got[0] {
+				if want := g711.DecodeULaw(byte(tc.begin + i/inject.Samples)); v != want {
+					t.Fatalf("sample %d is %d, want %d", i, v, want)
+				}
+			}
+		})
+	}
 }

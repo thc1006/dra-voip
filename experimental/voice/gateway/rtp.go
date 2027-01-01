@@ -79,31 +79,47 @@ func (s *stream) send(ctx context.Context, marker bool) error {
 	return nil
 }
 
-// speech finds the test tone of the caller in PCMU packets: it begins with
-// three loud frames in a row and ends with ten quiet ones. It knows the first
-// source only, and passes over packets older than the newest.
+// source reads the PCMU packets of the caller. It knows the first source only,
+// and passes over packets older than the newest.
+type source struct {
+	heard    bool
+	seq      uint16
+	ts, ssrc uint32
+}
+
+// read returns the audio of a packet, or nil if it passes over it, and whether
+// the packet is the next one after the last.
+func (s *source) read(p []byte) (audio []byte, follows bool) {
+	if len(p) != 12+inject.Samples || p[0] != 0x80 || p[1]&0x7f != 0 {
+		return nil, false
+	}
+	seq, ts, ssrc := binary.BigEndian.Uint16(p[2:]), binary.BigEndian.Uint32(p[4:]), binary.BigEndian.Uint32(p[8:])
+	if s.heard && (ssrc != s.ssrc || int16(seq-s.seq) <= 0 || int32(ts-s.ts) <= 0) {
+		return nil, false
+	}
+	follows = s.heard && seq == s.seq+1 && ts == s.ts+inject.Samples
+	s.heard, s.seq, s.ts, s.ssrc = true, seq, ts, ssrc
+	return p[12:], follows
+}
+
+// speech finds the test tone of the caller: it begins with three loud frames
+// in a row and ends with ten quiet ones.
 type speech struct {
-	heard       bool
-	seq         uint16
-	ts, ssrc    uint32
+	source
 	loud, quiet int
 }
 
 // add takes a packet and reports whether the tone begins or ends with it.
 func (s *speech) add(p []byte) (begins, ends bool) {
-	if len(p) != 12+inject.Samples || p[0] != 0x80 || p[1]&0x7f != 0 {
+	audio, follows := s.read(p)
+	if audio == nil {
 		return false, false
 	}
-	seq, ts, ssrc := binary.BigEndian.Uint16(p[2:]), binary.BigEndian.Uint32(p[4:]), binary.BigEndian.Uint32(p[8:])
-	if s.heard && (ssrc != s.ssrc || int16(seq-s.seq) <= 0 || int32(ts-s.ts) <= 0) {
-		return false, false
-	}
-	if seq != s.seq+1 || ts != s.ts+inject.Samples {
+	if !follows {
 		s.loud, s.quiet = 0, 0
 	}
-	s.heard, s.seq, s.ts, s.ssrc = true, seq, ts, ssrc
 	sum := 0
-	for _, b := range p[12:] {
+	for _, b := range audio {
 		v := int(g711.DecodeULaw(b))
 		sum += max(v, -v)
 	}
@@ -113,4 +129,28 @@ func (s *speech) add(p []byte) (begins, ends bool) {
 		s.loud, s.quiet = 0, s.quiet+1
 	}
 	return s.loud == 3, s.quiet == 10
+}
+
+const commandFrames = 60 // 1.2 s
+
+// command collects the first frames of the caller that have no gap.
+type command struct {
+	source
+	audio []byte // PCMU
+}
+
+// add takes a packet and returns the samples once all frames are there.
+func (c *command) add(p []byte) []int16 {
+	audio, follows := c.read(p)
+	if audio == nil || len(c.audio) == commandFrames*inject.Samples {
+		return nil
+	}
+	if !follows {
+		c.audio = nil
+	}
+	c.audio = append(c.audio, audio...)
+	if len(c.audio) < commandFrames*inject.Samples {
+		return nil
+	}
+	return g711.Decode(nil, c.audio)
 }
