@@ -45,7 +45,8 @@ func TestNodePortRange(t *testing.T) {
 		{nil, "no kube-apiserver Pod"},
 		{[]string{""}, "{30000 32767}"},
 		{[]string{"--service-node-port-range=31000-31999"}, "{31000 31999}"},
-		{[]string{"--service-node-port-range=31000+100"}, "{31000 31099}"},
+		{[]string{"--service-node-port-range=31000+100"}, "{31000 31100}"},
+		{[]string{"--service-node-port-range=65535+1"}, `bad port range "65535+1"`},
 		{[]string{"--service-node-port-range=31999-31000"}, `bad port range "31999-31000"`},
 		{[]string{"--service-node-port-range=31000-31999", ""}, "disagree"},
 	} {
