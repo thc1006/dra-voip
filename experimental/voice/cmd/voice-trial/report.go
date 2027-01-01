@@ -47,6 +47,7 @@ type summary struct {
 	Peak     int            `json:"peak_in_service"`
 	Admitted int            `json:"admitted"`
 	Invoked  int            `json:"invoked"`
+	Late     ranks          `json:"late"`
 	Success  timing         `json:"success"`
 	Fallback timing         `json:"fallback"`
 	Reasons  map[string]int `json:"fallback_reasons"`
@@ -57,7 +58,9 @@ type summary struct {
 func summarize(mode string, peak int, rows []sample) summary {
 	r := summary{Mode: mode, Cases: len(rows), Peak: peak, Reasons: map[string]int{}, Status: map[string]int{}}
 	submit, decision := map[string][]int64{}, map[string][]int64{}
+	var late []int64
 	for _, s := range rows {
+		late = append(late, s.Late)
 		r.Status[s.Status]++
 		if s.Admitted {
 			r.Admitted++
@@ -75,6 +78,7 @@ func summarize(mode string, peak int, rows []sample) summary {
 		submit[s.Outcome] = append(submit[s.Outcome], s.Submit)
 		decision[s.Outcome] = append(decision[s.Outcome], s.Decision)
 	}
+	r.Late = quantiles(late)
 	r.Success = timing{quantiles(submit["success"]), quantiles(decision["success"])}
 	r.Fallback = timing{quantiles(submit["fallback"]), quantiles(decision["fallback"])}
 	return r

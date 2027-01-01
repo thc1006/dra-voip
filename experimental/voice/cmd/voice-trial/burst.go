@@ -43,6 +43,7 @@ type sample struct {
 	Index    int           `json:"index"`
 	Delay    time.Duration `json:"target_delay_ns"`
 	Skew     int64         `json:"release_to_begin_ns"`
+	Late     int64         `json:"late_ns"`
 	Submit   int64         `json:"submit_ns"`
 	Checked  int64         `json:"checked_ns"`
 	Decision int64         `json:"decision_ns"`
@@ -137,16 +138,20 @@ func (a *tally) check(seen observation, deadline time.Time) error {
 	return nil
 }
 
-func dispatch(ctx context.Context, c config, p *pool, s *sample, session *voice.Session, a *tally) error {
+// dispatch runs the turn of a session that was due to begin at due.
+func dispatch(ctx context.Context, c config, p *pool, s *sample, session *voice.Session, a *tally, due time.Time) error {
 	w := worker{Trusted: voice.Trusted{URL: c.Worker}, pool: p, delay: s.Delay, seen: observation{Status: "not-dispatched"}}
 	start := time.Now()
-	attempt, err := session.Begin(ctx, &w, c.Budget)
+	s.Skew = start.Sub(due).Nanoseconds()
+	left := c.Budget - time.Duration(s.Skew)
+	attempt, err := session.Begin(ctx, &w, left)
 	s.Submit = time.Since(start).Nanoseconds()
 	if err != nil {
 		return err
 	}
 	end := attempt.Grant().Deadline()
 	s.Deadline = end.Sub(start).Nanoseconds()
+	s.Late = end.Add(-left).Sub(due).Nanoseconds() // when the grant was made
 	tick := time.NewTicker(c.Poll)
 	defer tick.Stop()
 	deadline := time.NewTimer(time.Until(end))
@@ -183,8 +188,9 @@ func schedule(c config) []time.Duration {
 	return d
 }
 
-// burst runs one session per delay, all released at once, and returns their
-// samples and the most worker calls that ran together.
+// burst runs one session per delay and returns their samples and the most
+// worker calls that ran together. Each session has a timer of its own, so none
+// waits for another to begin.
 func burst(ctx context.Context, c config, round int, delays []time.Duration) ([]sample, int, error) {
 	p := newPool(c)
 	rows := make([]sample, len(delays))
@@ -201,8 +207,14 @@ func burst(ctx context.Context, c config, round int, delays []time.Duration) ([]
 			ready.Done()
 			<-gate
 			if err == nil {
-				s.Skew = time.Since(opened).Nanoseconds()
-				err = errors.Join(dispatch(ctx, c, p, s, session, &a), session.Hangup())
+				due := opened.Add(time.Duration(i) * c.Interval)
+				if wait := time.Until(due); wait > 0 {
+					select {
+					case <-ctx.Done():
+					case <-time.After(wait):
+					}
+				}
+				err = errors.Join(dispatch(ctx, c, p, s, session, &a, due), session.Hangup())
 			}
 			s.Outcome, s.Reason = a.outcome, a.reason
 			if err != nil {

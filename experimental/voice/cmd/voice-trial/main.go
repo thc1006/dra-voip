@@ -39,6 +39,7 @@ type config struct {
 	Out      string        `json:"out"`
 	Rounds   int           `json:"rounds"`
 	Burst    int           `json:"burst"`
+	Interval time.Duration `json:"interval_ns"`
 	Capacity int           `json:"capacity"`
 	Pressure int           `json:"pressure"`
 	Gate     string        `json:"gate"`
@@ -56,7 +57,8 @@ func parseFlags(args []string) (config, error) {
 	f.StringVar(&c.Out, "out", "", "new directory for the results")
 	f.StringVar(&c.Worker, "worker", "", "worker as http://127.0.0.1:PORT, or empty for one in this process")
 	f.IntVar(&c.Rounds, "rounds", 50, "bursts, one after another")
-	f.IntVar(&c.Burst, "burst", 32, "sessions released at once")
+	f.IntVar(&c.Burst, "burst", 32, "sessions of a burst")
+	f.DurationVar(&c.Interval, "interval", 0, "time from one session of a burst to the next, 0 to release all at once")
 	f.IntVar(&c.Capacity, "capacity", 16, "worker calls that may run at once")
 	f.IntVar(&c.Pressure, "pressure", 4, "of these, the ones always taken")
 	f.StringVar(&c.Gate, "gate", "reject", "what a call does without a free slot: reject or wait")
@@ -81,6 +83,8 @@ func (c config) check() error {
 		return errors.New("needs -out")
 	case c.Rounds < 1 || c.Burst < 1 || c.Burst > 1024 || c.Rounds > 100000/c.Burst:
 		return errors.New("need 1 to 1024 sessions a burst and at most 100000 in all")
+	case c.Interval < 0 || c.Interval > time.Minute:
+		return errors.New("need an -interval up to 1m")
 	case c.Capacity < 1 || c.Capacity > 1024 || c.Pressure < 0 || c.Pressure > c.Capacity:
 		return errors.New("need a -capacity of 1 to 1024 and a -pressure of 0 up to it")
 	case c.Gate != "reject" && c.Gate != "wait":
