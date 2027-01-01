@@ -98,7 +98,10 @@ func CrashSetup(c Crash) g1.Observation {
 	if c.CrictlStart == "" {
 		voids = append(voids, "no answer of crictl start was kept")
 	}
-	if c.Controllers[0].UID == c.Controllers[1].UID || c.Terms[1] <= c.Terms[0] && !c.controllerRan() {
+	if slices.ContainsFunc(c.Controllers[:], func(p corev1.Pod) bool { return p.UID == "" }) || slices.Contains(c.Terms[:], 0) {
+		voids = append(voids, fmt.Sprintf("voip-controller's Pod or term was not read before and after the crash: Pods %q and %q, terms %d and %d",
+			c.Controllers[0].UID, c.Controllers[1].UID, c.Terms[0], c.Terms[1]))
+	} else if c.Controllers[0].UID == c.Controllers[1].UID || c.Terms[1] <= c.Terms[0] && !c.controllerRan() {
 		voids = append(voids, fmt.Sprintf("voip-controller went from Pod %s to %s and the term from %d to %d",
 			c.Controllers[0].UID, c.Controllers[1].UID, c.Terms[0], c.Terms[1]))
 	}
