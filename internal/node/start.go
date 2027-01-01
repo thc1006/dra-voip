@@ -28,6 +28,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -297,7 +298,7 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 		return err
 	}
 	all, bad := n.toIsolate(eo)
-	scan := n.scan(ctx, all)
+	scan := n.scan(ctx, append(unparsed(eo), all...))
 	var l reconcile.Local
 	var d reconcile.Decision
 	archived := false
@@ -783,6 +784,22 @@ func (n *Node) commitInit(ctx context.Context, txn ids.TxnID) error {
 func (n *Node) available(b endpoint.Block) state.BlockRecord {
 	def := strings.Split(strings.TrimSuffix(string(endpoint.CanonicalBytes(b)), "\n"), "\n")
 	return state.BlockRecord{Def: def, State: "Available", StateBootID: n.BootID, StateBoottime: n.Boottime()}
+}
+
+// unparsed returns each entry of eo that does not parse as a block of only
+// its address and ports, which the CRD checks, for the socket scan.
+func unparsed(eo *v1alpha1.EndpointOwnership) []endpoint.Block {
+	var out []endpoint.Block
+	ip, _ := netip.ParseAddr(eo.Spec.LocalIP)
+	for _, e := range eo.Spec.Blocks {
+		if b, _ := endpoint.ParseBlockEntry(eo.Spec, e); b != (endpoint.Block{}) {
+			continue
+		}
+		out = append(out, endpoint.Block{LocalIP: ip, MediaFirst: uint16(e.MediaFirst), MediaLast: uint16(e.MediaLast),
+			GateIngress:  endpoint.Listener{BindIP: ip, Port: uint16(e.GateIngress.Port)},
+			RelayBackend: endpoint.Listener{BindIP: netip.AddrFrom4([4]byte{127, 0, 0, 1}), Port: uint16(e.RelayBackend.Port)}})
+	}
+	return out
 }
 
 // scan is what the socket scan finds on the ports of blocks.
