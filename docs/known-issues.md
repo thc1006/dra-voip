@@ -91,7 +91,7 @@ dra-voip-node removes it once the relay's block is granted again, so each block 
 most 64 MiB of that disk between relays and 128 MiB for a moment after a grant. The last
 journal of a block that is not granted again, such as a quarantined one, stays. So does
 a journal whose claim is not in `state.db`, as after a new `state.db`, until you delete it.
-A block quarantined before the earlier journal is removed keeps both.
+A block quarantined before dra-voip-node starts to remove the earlier journal keeps both.
 
 ## One Kamailio carries at most 12,000 calls
 
