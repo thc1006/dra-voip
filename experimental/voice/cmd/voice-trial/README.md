@@ -78,3 +78,39 @@ A full pool or a passed deadline is no error.
 The times are of this process and machine. They say nothing of audio, of a
 model or of a sandbox. Sessions of one burst depend on each other, so count
 bursts and not sessions when you compare runs.
+
+## Compare settings
+
+`study.py` runs the trial under several settings. The runs of a block have the
+same delays, apart from those without any. They have the worker in the process
+of the trial and over HTTP, and every order of the settings comes equally often.
+The blocks run in a random order, which `--seed` fixes.
+
+| Study | Settings |
+|---|---|
+| `queue` | no queue, a queue of 2 or 4, and `-max-wait 5ms`, with 8 slots and delays of 5 to 35 ms |
+| `slots` | 8 or 32 slots, with these delays or none, and no queue |
+
+Run `voice-worker` on another host, so that it takes no CPU time from the
+trial. It has no authentication: use a private network that only the lab can
+reach.
+
+```bash
+python3 -B experimental/voice/cmd/voice-trial/study.py queue runs/queue \
+  --bin _output/bin --trial-cpus 4,10 --worker http://10.42.0.21:18642
+```
+
+A block in which more than 1% of the sessions of a run were over 2 ms late is
+run again, up to three times in all. A block that was late each time does not
+count, and the orders are then no longer balanced. SIGTERM ends the study after
+the run in hand. `study.json` names the blocks that count, also if a run failed.
+
+The slots and the delays are in the trial, also over HTTP, where the worker
+only echoes the turn. So the studies compare settings of the endpoint and do
+not measure a worker.
+
+The Python tests are not part of CI:
+
+```bash
+python3 -B experimental/voice/cmd/voice-trial/test_study.py
+```
