@@ -1010,7 +1010,7 @@ func TestLabScriptUsage(t *testing.T) {
 	script := filepath.Join("..", "..", "..", "..", "..", "hack", "lab", "g3.sh")
 	for _, args := range [][]string{nil, {"install", "/s", "/o", "fault"}, {"install", "/s", "/o", "blocks=9"},
 		{"install", "/s", "/o", "g2"}, {"install", "/s", "/o", "g2", "seed=0"}, {"install", "/s", "/o", "seed=7"}, {"install", "/s", "/o", "relays"},
-		{"install", "/s", "/o", "blocks-on=worker-a"}, {"install", "/s", "/o", "media-ports=4"}, {"install", "/s", "/o", "g2", "seed=7", "blocks-on=worker-c"},
+		{"install", "/s", "/o", "blocks-on=worker-a"}, {"install", "/s", "/o", "kamailio-on=worker-a"}, {"install", "/s", "/o", "g2", "seed=7", "kamailio-on=cp"}, {"install", "/s", "/o", "media-ports=4"}, {"install", "/s", "/o", "g2", "seed=7", "blocks-on=worker-c"},
 		{"install", "/s", "/o", "g2", "seed=7", "media-ports=6"}, {"install", "/s", "/o", "g2", "seed=7", "relays", "blocks-on=worker-a"},
 		{"install", "/s", "/o", "g2", "seed=7", "media-ports=516"}, {"install", "/s", "/o", "hash-table-tout=300"}, {"install", "/s", "/o", "rollback"}, {"install", "/s", "/o", "baseline"}, {"install", "/s", "/o", "g2", "seed=7", "baseline", "faults"}, {"install", "/s", "/o", "codec-change"}, {"install", "/s", "/o", "handover"},
 		{"install", "/s", "/o", "load-uas"}, {"install", "/s", "/o", "untracked"}, {"install", "/s", "/o", "g2", "seed=7", "untracked"},
@@ -1240,8 +1240,8 @@ const kamailioPods = `*"get pods -n kamailio"*) echo '{"items": [{"metadata": {"
 // dra-voip-node with faults, of voip-relay with relay-faults, and each
 // worker N blocks with blocks=N; with g2 it installs the G2 path of
 // g2path.sh for the seed and records Kamailio's Pod, with blocks-on and
-// media-ports only on worker-a and of that width, with hash-table-tout
-// the chart's value, with load-uas SIPp's UAs or with ten-uas ua-e to
+// media-ports only on worker-a and of that width, with kamailio-on Kamailio
+// on worker-a from cp's image, with hash-table-tout the chart's value, with load-uas SIPp's UAs or with ten-uas ua-e to
 // ua-j, with codec-change
 // Kamailio's switch for codec changes, with handover the node's values
 // for it, and with rollback RTPengine 26.3 or with learning-delayed the one
@@ -1311,7 +1311,10 @@ func TestLabInstall(t *testing.T) {
 		{[]string{"g2", "seed=7", "blocks=2", "blocks-on=worker-a", "media-ports=4"}, "{}, {}",
 			[]string{"manifests -seed 7 -blocks 2 -node worker-a -ip 10.77.0.11 -machine-uuid uuid-a -media-ports 4\n", "-media-ports 4 -sets",
 				"nftrules -node worker-a"}, []string{"nftrules -node worker-b"}},
-		{[]string{"g2", "seed=7", "hash-table-tout=300"}, "{}", []string{"path lab-ualist\n", "--set relay.protocol=2", "--set kamailio.hashTableTout=300"}, nil},
+		{[]string{"g2", "seed=7", "kamailio-on=worker-a"}, "{}", []string{"ssh sudo ctr -n k8s.io images export --platform linux/amd64 - ghcr.io/kamailio/kamailio-ci@sha256:ka\n",
+			"--set kamailio.listen=10.77.0.10:5060", "--set kamailio.listen=10.77.0.11:5060",
+			`--set-json kamailio.nodeSelector={"node-role.kubernetes.io/control-plane": null, "kubernetes.io/hostname": "worker-a"}`, "nftrules -node worker-b"}, nil},
+		{[]string{"g2", "seed=7", "hash-table-tout=300"}, "{}", []string{"path lab-ualist\n", "--set relay.protocol=2", "--set kamailio.hashTableTout=300"}, []string{"images export", "kamailio.nodeSelector"}},
 		{[]string{"g2", "seed=7", "load-uas"}, "{}", []string{"path lab-ualist -load\n", "--set-file kamailio.uaList="}, []string{"intermediaries"}},
 		{[]string{"g2", "seed=7", "declare-proxy"}, "{}", []string{"path lab-ualist\n", "--set kamailio.intermediaries=true"}, nil},
 		{[]string{"g2", "seed=7", "ten-uas"}, "{}", []string{"path lab-ualist -ten\n", "--set-file kamailio.uaList="}, nil},
@@ -1370,6 +1373,7 @@ esac
 			filepath.Join(stage, "images-delayed", "rtpengine-delayed.oci.tar"): "tar",
 			filepath.Join(stage, "images-rollback", "rtpengine-26.3.oci.tar"):   "tar",
 			filepath.Join(stage, "chart", "files", "g2.cfg"):                    string(cfg),
+			filepath.Join(stage, "chart", "values.yaml"):                        "images:\n  kamailio: ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:ka\n",
 			filepath.Join(stage, "commit"):                                      "abc\n",
 			filepath.Join(stage, "bin", "manifests"):                            "#!/bin/sh\necho \"manifests $*\" >>" + calls + "\necho manifests\n",
 			filepath.Join(stage, "bin", "nftrules"):                             "#!/bin/sh\necho \"nftrules $*\" >>" + calls + "\necho batch\n",
