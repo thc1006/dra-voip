@@ -17,8 +17,9 @@ limitations under the License.
 // Command pairs compares the arms of B01 or B02 over the attempts whose
 // directories it is given, as g3.ReadPairs does, and writes the result as
 // JSON. Each DIR is the case's directory in the evidence of one attempt.
-// With -formal, only formal runs make a pair. It exits 1 when an attempt
-// made no pair.
+// With -formal, only formal runs make a pair, and the attempts have to be
+// different ones at one commit. It exits 1 when an attempt made no pair, and
+// 2 when it compared nothing.
 //
 // Usage: pairs [-formal] DIR...
 package main
