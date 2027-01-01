@@ -32,8 +32,9 @@ import (
 )
 
 // portBlockDeps is m01Deps on f with a fake nftclock whose commands go to
-// the returned file, a connect at once and a fake clock.
+// the returned file, a connect at once, a fake clock and nf_tables loaded.
 func portBlockDeps(t *testing.T, f *fake, clk *fakeClock) (deps, string) {
+	modules(t, "nf_tables 1 0 - Live 0x0\n")
 	t.Setenv("LISTING", `table inet dravoip {
 	chain in {
 		ip saddr 10.77.10.21 udp dport 20000-20255 counter packets 7 bytes 1400 drop comment "dravoip:block"

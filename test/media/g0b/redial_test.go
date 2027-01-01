@@ -327,6 +327,7 @@ func TestPinnedAndApart(t *testing.T) {
 // A try that a run gives up leaves its captures in a directory of its own,
 // each stopped before the next starts.
 func TestRecapture(t *testing.T) {
+	rulesLoaded(t)
 	o := &fakeOps{t: t, g2: true, redos: 2}
 	it := &Item{Item: baseline.Item{CaseID: "M20", Variant: "port-block"}, Purpose: "check"}
 	s, _ := runFakeItem(t, o, it)
@@ -361,6 +362,7 @@ func TestRecapture(t *testing.T) {
 // A run whose call never got its relay did not start: there is no call to
 // judge.
 func TestOtherRelay(t *testing.T) {
+	rulesLoaded(t)
 	o := &fakeOps{t: t, g2: true, fail: map[string]error{"call": errOtherRelay}}
 	s, _ := runFakeItem(t, o, &Item{Item: baseline.Item{CaseID: "M20", Variant: "port-block"}, Purpose: "check"})
 	if len(s.Gates.NotStarted) != 1 || !strings.Contains(s.Gates.NotStarted[0], errOtherRelay.Error()) || slices.Contains(o.steps, "pull") {

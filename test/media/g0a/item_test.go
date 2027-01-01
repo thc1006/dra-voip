@@ -103,10 +103,10 @@ func TestRunItemNAT(t *testing.T) {
 }
 
 func TestRunItemT7(t *testing.T) {
-	modules(t, "nf_tables 1 0 - Live 0x0\nnft_numgen 1 0 - Live 0x0\n")
 	clk := &fakeClock{t: time.Unix(1764806400, 0)}
 	f := m01Host(t)
 	d, log := portBlockDeps(t, f, clk)
+	modules(t, "nf_tables 1 0 - Live 0x0\nnft_numgen 1 0 - Live 0x0\n")
 	s, err := runItem(t.Context(), d, runDir(t), "r1", m01, testBins, "T7", "", 0)
 	if err != nil {
 		t.Fatal(err)
@@ -122,10 +122,10 @@ func TestRunItemT7(t *testing.T) {
 }
 
 func TestRunItemT7NoNumgen(t *testing.T) {
-	modules(t, "nf_tables 1 0 - Live 0x0\n")
 	f := m01Host(t).on("version --format {{.Client.Version}}", fixed("5.4.2\n", nil)).
 		on("ps -a --filter label=io.dravoip.run=", fixed("", nil)).on("network ls --filter label=io.dravoip.run=", fixed("", nil))
 	d, _ := portBlockDeps(t, f, &fakeClock{t: time.Unix(1764806400, 0)})
+	modules(t, "nf_tables 1 0 - Live 0x0\n")
 	dir := runDir(t)
 	s, err := runItem(t.Context(), d, dir, "20251204T000000Z-ab12", m01, testBins, "T7", "", 0)
 	if err == nil || !strings.Contains(err.Error(), "precondition/kernel-module: ") || !strings.Contains(err.Error(), "nft_numgen") {
