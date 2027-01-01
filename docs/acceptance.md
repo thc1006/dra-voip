@@ -123,7 +123,7 @@ describes.
 | [F04](cases/g3.md#f04) | G3 | No | lab | PASS | [G3 baseline](baselines/g3.md#f04) | |
 | [M07](cases/g3.md#m07) | G3 | No | lab | PASS | [G3 baseline](baselines/g3.md#m07) | |
 | [B01](cases/g3.md#b01) | G3 | No | lab | PASS | [G3 baseline](baselines/g3.md#b01) | |
-| B02 | G3 | No | lab | PENDING | | |
+| [B02](cases/g3.md#b02) | G3 | No | lab | PASS | [G3 baseline](baselines/g3.md#b02) | |
 | [B03](cases/g3.md#b03) | G3 | No | lab | PASS | [G3 baseline](baselines/g3.md#b03) | |
 | [X02](cases/g3.md#x02) | G3 | No | lab | PASS | [G3 baseline](baselines/g3.md#x02) | |
 | [X03](cases/g3.md#x03) | G3 | Yes | lab | PASS | [G3 baseline](baselines/g3.md#x03) | |
