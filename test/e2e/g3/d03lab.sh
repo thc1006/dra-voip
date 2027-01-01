@@ -27,7 +27,9 @@
 # go run ./test/e2e/g3/cmd/judge D03 OUT_DIR, as on kind and the
 # EndpointOwnerships at the end and node-killed.log, the log of the last
 # dra-voip-node container that worker-a restarted, and for the record the
-# EndpointOwnerships before relay-1.
+# EndpointOwnerships before relay-1. To judge a run by hand, name OUT_DIR
+# for the variant and set D03_POINTS to its points in the order of
+# D03Points in d03.go.
 
 set -o errexit -o nounset -o pipefail
 

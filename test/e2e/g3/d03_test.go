@@ -71,10 +71,11 @@ func node(rv string, ready corev1.ConditionStatus) corev1.Node {
 // block after Cooling and was Ready.
 func crashed() Crashed {
 	c := Crashed{
-		Points: []string{"prepare/after-intent", "prepare/after-cas"},
-		Hits:   []string{"prepare/after-intent kill", "prepare/after-cas kill"},
-		Early:  []string{"prepare/after-intent kill", "prepare/after-cas kill"},
-		Ends:   Ends{Restarts: 2, Ended: 2},
+		Variant: "reconcile-row5-files",
+		Points:  []string{"prepare/after-cas", "reconcile/row5-files"},
+		Hits:    []string{"prepare/after-cas kill", "reconcile/row5-files kill"},
+		Early:   []string{"prepare/after-cas kill", "reconcile/row5-files kill"},
+		Ends:    Ends{Restarts: 2, Ended: 2},
 		Slices: []resourceapi.ResourceSlice{slice("10", ""), slice("20", "Starting"), slice("40", "Starting"),
 			slice("60", "Cleaning"), slice("70", "Cooling"), slice("80", ""), slice("90", "Starting")},
 		Pods: []corev1.Pod{pod("relay-1", "15", "w", false), pod("relay-2", "16", "", false), ready(pod("relay-1", "45", "w", false)),
@@ -134,6 +135,11 @@ func TestKills(t *testing.T) {
 		{"not counted", crashed, func(c *Crashed) { c.Uncounted = true }, "void"},
 		{"not counted, ended by itself", crashed, func(c *Crashed) { c.Uncounted, c.Other = true, "Error, exit code 2" }, "fail"},
 		{"no point", crashed, func(c *Crashed) { c.Points, c.Hits, c.Ends = nil, nil, Ends{} }, "void"},
+		{"one of its two points", crashed, func(c *Crashed) { c.Points, c.Hits, c.Ends = c.Points[:1], c.Hits[:1], Ends{Restarts: 1, Ended: 1} }, "void"},
+		{"one of its two points, ended by itself", crashed, func(c *Crashed) { c.Points, c.Other = c.Points[:1], "Error, exit code 2" }, "fail"},
+		{"another variant's points", crashed, func(c *Crashed) { c.Variant = "prepare" }, "void"},
+		{"no variant of D03", crashed, func(c *Crashed) { c.Variant = "other" }, "void"},
+		{"no variant of D03 and no point", crashed, func(c *Crashed) { c.Variant, c.Points, c.Hits, c.Ends = "other", nil, nil, Ends{} }, "void"},
 		{"relay-1 never Ready", stuck, func(*Crashed) {}, "holds"},
 		{"relay-1 never Ready after the first point", stuck, func(c *Crashed) { c.Hits, c.Early, c.Ends = c.Hits[:1], c.Early[:1], Ends{Restarts: 1, Ended: 1} }, "holds"},
 		{"relay-1 never Ready, no point hit", stuck, func(c *Crashed) { c.Hits, c.Early, c.Ends = nil, nil, Ends{} }, "void"},
@@ -153,7 +159,7 @@ func TestKills(t *testing.T) {
 // dra-voip-node's own.
 func TestD03KillsUncounted(t *testing.T) {
 	const own = `{"items": [{"status": {"containerStatuses": [{"restartCount": 5, "state": {"running": {}}, "lastState": {"terminated": {"reason": "Error", "exitCode": 2}}}]}}]}`
-	for _, hits := range []string{"", "prepare/after-intent ki"} {
+	for _, hits := range []string{"", "prepare/after-cas ki"} {
 		dir := writeD03(t, crashed())
 		keptFiles(t, dir, map[string]string{"node-pods.json": own, "fault-hits.log": hits})
 		obs, err := D03(dir)
@@ -569,11 +575,11 @@ func TestOneHolder(t *testing.T) {
 	}
 }
 
-// writeD03 writes the files of d03.sh for c. A kind run ends with a
-// snapshot.
+// writeD03 writes the files of d03.sh for c, in a directory named after
+// its variant. A kind run ends with a snapshot.
 func writeD03(t *testing.T, c Crashed) string {
 	t.Helper()
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), c.Variant)
 	var faults []map[string]any
 	for _, p := range c.Points {
 		faults = append(faults, map[string]any{"point": p, "action": "kill", "count": 1})
@@ -587,7 +593,7 @@ func writeD03(t *testing.T, c Crashed) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(filepath.Join(dir, "summary"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "summary"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	files := map[string][]byte{"summary/2-end.json": []byte("{}"), "faults.json": b, "node-pods.json": nb, "fault-hits.log": []byte(strings.Join(c.Hits, "\n") + "\n"),
@@ -638,8 +644,9 @@ func TestD03(t *testing.T) {
 	both := stuck()
 	both.Pods[1].Spec.NodeName = "w"
 	unprepare := waiting()
-	unprepare.Points, unprepare.Early = []string{"unprepare/after-revoke", "unprepare/after-cdi-delete"}, nil
-	unprepare.Hits = []string{"unprepare/after-revoke kill", "unprepare/after-cdi-delete kill"}
+	unprepare.Variant, unprepare.Points, unprepare.Early = "unprepare", D03Points["unprepare"], nil
+	unprepare.Hits = []string{"unprepare/after-revoke kill", "unprepare/after-cdi-delete kill", "unprepare/after-config-delete kill"}
+	unprepare.Ends = Ends{Restarts: 3, Ended: 3}
 	tests := []struct {
 		name string
 		c    Crashed
@@ -684,7 +691,7 @@ func TestD03(t *testing.T) {
 // A fault-hits.log that is cut may lack a kill.
 func TestD03CutHits(t *testing.T) {
 	dir := writeD03(t, crashed())
-	log := []byte("prepare/after-intent kill\nprepare/after-cas kill")
+	log := []byte("prepare/after-cas kill\nreconcile/row5-files kill")
 	if err := os.WriteFile(filepath.Join(dir, "fault-hits.log"), log, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -751,7 +758,7 @@ func TestD03RelayReadyFiles(t *testing.T) {
 	}{
 		{hits, "missing", hits + ": no such file", -1},
 		{hits, "empty", "no fault point of prepare, files, authorize or confirm was hit", 0},
-		{hits, "cut", "no fault point of prepare, files, authorize or confirm was hit", len("prepare/after-intent kill")},
+		{hits, "cut", "no fault point of prepare, files, authorize or confirm was hit", len("prepare/after-cas kill")},
 		{watch, "missing", watch + ": no such file", -1},
 		{watch, "empty", "node w was not watched from before", 0},
 		{watch, "cut", watch + ": unexpected EOF", 40},
