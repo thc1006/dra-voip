@@ -285,6 +285,7 @@ func TestBlockFields(t *testing.T) {
 		"sha256":       func(b *BlockRecord) { b.CDISHA256 = strings.Repeat("AB", 32) },
 		"boot_id":      func(b *BlockRecord) { b.StateBootID = "" },
 		"def lines":    func(b *BlockRecord) { b.Def = b.Def[1:] },
+		"def short":    func(b *BlockRecord) { b.Def = b.Def[:8] },
 		"def schema":   func(b *BlockRecord) { b.Def = append([]string{"dra-voip-block-v1"}, b.Def[1:]...) },
 	} {
 		b := testBlock

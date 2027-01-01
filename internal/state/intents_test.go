@@ -174,10 +174,13 @@ func TestIntentFields(t *testing.T) {
 		"state":           func(in *Intent) { in.State = "Done" },
 		"grant files":     func(in *Intent) { in.CDISHA256 = "" },
 		"relax files":     func(in *Intent) { in.Kind = IntentRelax },
+		"relax endpoint":  func(in *Intent) { in.Kind, in.CDISHA256 = IntentRelax, "" },
 		"grant holder":    func(in *Intent) { in.Body.ClaimUID = "" },
 		"block":           func(in *Intent) { in.Body.Block = "ep-x" },
 		"to state":        func(in *Intent) { in.Body.ToState = "Ready" },
 		"caller boot":     func(in *Intent) { in.Body.CallerBootID = "x" },
+		"claim":           func(in *Intent) { in.Body.ClaimUID = "x" },
+		"pod":             func(in *Intent) { in.Body.PodUID = "x" },
 		"init with block": func(in *Intent) { in.Kind, in.EndpointSHA256, in.CDISHA256 = IntentInit, "", "" },
 		"relax, no block": func(in *Intent) { in.Kind, in.EndpointSHA256, in.CDISHA256, in.Body.Block = IntentRelax, "", "", "" },
 	} {
@@ -186,6 +189,11 @@ func TestIntentFields(t *testing.T) {
 		if err := in.checkFields(); err == nil {
 			t.Errorf("%s: %+v passed", name, in)
 		}
+	}
+	in := testIntent
+	in.Kind, in.EndpointSHA256, in.CDISHA256, in.Body.ToState = IntentInit, "", "", ""
+	if err := in.checkFields(); err == nil {
+		t.Errorf("init with a block and no state: %+v passed", in)
 	}
 	checkZeroRoundTrip(t, Intent{})
 	checkZeroRoundTrip(t, Change{})
