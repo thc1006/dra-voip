@@ -232,3 +232,39 @@ func TestRetryConflictAfterFirstAttemptLands(t *testing.T) {
 		}
 	}
 }
+
+// SyncTightenings settles the open intent behind an abandoned one: the CAS
+// of an AuthorizeStart goes out again only while its caller lives, and a
+// Confirmed intent is the caller's to commit.
+func TestSyncSettlesOpenIntent(t *testing.T) {
+	failed := errors.New("state.db is closed")
+	for _, c := range []struct {
+		name      string
+		state     IntentState
+		ended     bool
+		err       error
+		abandoned bool
+		attempts  int
+	}{
+		{"never sent", Written, false, nil, true, 0},
+		{"caller lives", Sent, false, nil, false, 1},
+		{"caller ended", Sent, true, nil, false, 0},
+		{"caller unknown", Sent, false, failed, false, 0},
+		{"confirmed", Confirmed, false, nil, false, 0},
+	} {
+		r, l, a := withAPI()
+		in := Intent{TxnID: ids.TxnID{2}, Kind: AuthorizeStart, TargetGen: 6, State: c.state, BaseRV: a.latest().ResourceVersion}
+		l.rec.local, l.rec.intents = 6, []Intent{{TxnID: ids.TxnID{1}, Abandoned: true}, in}
+		r.AbandonEnded = func(_ context.Context, got Intent) (bool, error) {
+			if got.TxnID != in.TxnID {
+				t.Errorf("%s: asked for intent %v", c.name, got.TxnID)
+			}
+			return c.ended, c.err
+		}
+		err := r.SyncTightenings(t.Context())
+		got := l.record().intents[1]
+		if !errors.Is(err, c.err) || got.Abandoned != c.abandoned || len(got.Attempts) != c.attempts {
+			t.Errorf("%s: intent %+v, %v; want abandoned %t, %d attempts, %v", c.name, got, err, c.abandoned, c.attempts, c.err)
+		}
+	}
+}
