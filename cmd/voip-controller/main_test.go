@@ -176,6 +176,8 @@ func TestMainWitnessSourceRequired(t *testing.T) {
 		{[]string{"--witness-source=none", `--relay-resources={"request":{"cpu":1}}`}, `unknown field "request"`},
 		{[]string{"--witness-source=none", `--relay-resources={"requests":{"cpu":"1 core"}}`}, "for flag -relay-resources: "},
 		{[]string{"--witness-source=none", `--relay-resources={"claims":[{"name":"gpu"}]}`}, "a relay's only claim is its block's"},
+		{[]string{"--witness-source=none", `--relay-resources={"requests":{"cpu":"100m","memory":"128Mi"},"limits":{"cpu":1,"memory":"64Mi"}}`},
+			"--relay-resources: requests.memory 128Mi is above limits.memory 64Mi"},
 		{[]string{"--witness-source=none", "--relay-max-starts=0"}, "--relay-max-starts 0: 1 to 64"},
 		{[]string{"--witness-source=none", "--relay-max-starts=65"}, "--relay-max-starts 65: 1 to 64"},
 		{[]string{"--witness-source=none", "--relay-termination-grace-period=59"}, "--relay-termination-grace-period 59: 60 at least"},

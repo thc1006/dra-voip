@@ -206,6 +206,12 @@ func run(args []string, stderr io.Writer) int {
 		warn(errors.New("--relay-resources: a relay's only claim is its block's"))
 		return 2
 	}
+	for name, limit := range relay.Resources.Limits {
+		if request := relay.Resources.Requests[name]; request.Cmp(limit) > 0 {
+			warn(fmt.Errorf("--relay-resources: requests.%s %s is above limits.%[1]s %[3]s", name, request.String(), limit.String()))
+			return 2
+		}
+	}
 	// A Relay's status holds at most 64 aborted Pods.
 	if *maxStarts < 1 || *maxStarts > 64 {
 		warn(fmt.Errorf("--relay-max-starts %d: 1 to 64", *maxStarts))

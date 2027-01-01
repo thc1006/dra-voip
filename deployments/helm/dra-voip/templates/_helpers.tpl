@@ -191,6 +191,60 @@ false
 {{- int $v -}}
 {{- end -}}
 
+{{/* relay.tolerations as JSON, or nothing for none. */}}
+{{- define "dra-voip.relayTolerations" -}}
+{{- $fields := dict "key" `^"` "value" `^"` "operator" `^"(Exists|Equal|Lt|Gt)?"$`
+  "effect" `^"(NoSchedule|PreferNoSchedule|NoExecute)?"$` "tolerationSeconds" "^-?[0-9]+$" -}}
+{{- with .Values.relay.tolerations -}}
+{{- if not (kindIs "slice" .) -}}
+{{- fail (printf "relay.tolerations must be a list, not %s" (toJson .)) -}}
+{{- end -}}
+{{- range . -}}
+{{- if not (kindIs "map" .) -}}
+{{- fail (printf "relay.tolerations: %s is not a toleration" (toJson .)) -}}
+{{- end -}}
+{{- range $k, $v := . -}}
+{{- if not (and (hasKey $fields $k) (regexMatch (get $fields $k) (toJson $v))) -}}
+{{- fail (printf "relay.tolerations: a toleration cannot have %s: %s" $k (toJson $v)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- toJson . -}}
+{{- end -}}
+{{- end -}}
+
+{{/* relay.resources as JSON, or nothing for none. */}}
+{{- define "dra-voip.relayResources" -}}
+{{- $units := dict "" 1 "n" 1e-9 "u" 1e-6 "m" 1e-3 "k" 1e3 "M" 1e6 "G" 1e9 "T" 1e12 "P" 1e15 "E" 1e18
+  "Ki" 1024 "Mi" 1048576 "Gi" 1073741824 "Ti" 1099511627776 "Pi" 1125899906842624 "Ei" 1152921504606846976 -}}
+{{- with .Values.relay.resources -}}
+{{- if or (not (kindIs "map" .)) (without (keys .) "requests" "limits") -}}
+{{- fail (printf "relay.resources takes only requests and limits, not %s" (toJson .)) -}}
+{{- end -}}
+{{- $requests := dict -}}
+{{- range $kind := list "requests" "limits" -}}
+{{- $amounts := index $.Values.relay.resources $kind | default dict -}}
+{{- if not (kindIs "map" $amounts) -}}
+{{- fail (printf "relay.resources.%s must name resources, not %s" $kind (toJson $amounts)) -}}
+{{- end -}}
+{{- range $name, $v := $amounts -}}
+{{- $q := toString $v -}}
+{{- if not (regexMatch `^([0-9]+\.?[0-9]*|\.[0-9]+)([eE][-+]?[0-9]+|[numk]|[KMGTPE]i|[MGTPE])?$` $q) -}}
+{{- fail (printf "relay.resources.%s.%s must be a quantity such as 500m or 128Mi, not %q" $kind $name $q) -}}
+{{- end -}}
+{{- $unit := regexFind "([numkMGTPE]|[KMGTPE]i)$" $q -}}
+{{- $n := mulf (trimSuffix $unit $q | float64) (get $units $unit) -}}
+{{- if eq $kind "requests" -}}
+{{- $_ := set $requests $name (dict "text" $q "n" $n) -}}
+{{- else if gt (dig $name "n" 0.0 $requests) $n -}}
+{{- fail (printf "relay.resources: requests.%s %s is above limits.%s %s" $name (get $requests $name).text $name $q) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- toJson . -}}
+{{- end -}}
+{{- end -}}
+
 {{/* kamailio.callLimitSeconds, or nothing for g2.cfg's own limit. */}}
 {{- define "dra-voip.callLimit" -}}
 {{- $v := .Values.kamailio.callLimitSeconds -}}
