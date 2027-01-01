@@ -216,3 +216,33 @@ func TestSyncBeforeInit7(t *testing.T) {
 		}
 	}
 }
+
+// A tightening abandons the relaxation of its block wherever that is among
+// the intents, and no other.
+func TestTightenAmongIntents(t *testing.T) {
+	r, l, _ := withAPI()
+	l.rec.intents = []Intent{
+		{TxnID: ids.TxnID{1}, Abandoned: true, Body: Body{Block: "b"}},
+		{TxnID: ids.TxnID{2}, Body: Body{Block: "c"}},
+		{TxnID: ids.TxnID{3}, Body: Body{Block: "b"}},
+	}
+	if err := l.Update(func(tx Tx) error { return r.Tighten(tx, quarantine) }); err != nil {
+		t.Fatal(err)
+	}
+	if in := l.record().intents; in[1].Abandoned || !in[2].Abandoned {
+		t.Errorf("intents %+v, want that of c open and that of b abandoned", in)
+	}
+}
+
+// A record at a generation not acked yet, but written by another node, is
+// no lost answer.
+func TestSyncForeignWriteID(t *testing.T) {
+	r, l, a := withAPI()
+	if err := l.Update(func(tx Tx) error { return r.Tighten(tx, quarantine) }); err != nil {
+		t.Fatal(err)
+	}
+	a.history[0].Status.Generation, a.history[0].Status.WriteID = 6, ids.WriteID{7: 9, 8: 0xff}.String()
+	if err := r.SyncTightenings(t.Context()); !errors.Is(err, ErrTable) || l.record().acked != 5 || len(a.history) != 1 {
+		t.Errorf("ackedGen %d, %d versions, %v; want nothing acked or written", l.record().acked, len(a.history), err)
+	}
+}
