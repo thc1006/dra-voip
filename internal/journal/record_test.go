@@ -22,6 +22,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"hash/crc32"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -78,6 +79,7 @@ func TestReadRecordRefuses(t *testing.T) {
 		{"unknown kind", func(b []byte) { b[16] = byte(Terminated) + 1; fixCRC(b) }},
 		{"unknown flag", func(b []byte) { b[17] = 2; fixCRC(b) }},
 		{"field past the end", func(b []byte) { b[18] = 200; fixCRC(b) }},
+		{"too short for a digest", func(b []byte) { binary.BigEndian.PutUint32(b, header+31); fixCRC(b) }},
 		{"zeros", func(b []byte) { clear(b) }},
 	} {
 		b := bytes.Clone(good)
@@ -88,6 +90,30 @@ func TestReadRecordRefuses(t *testing.T) {
 	}
 	if r, _, err := readRecord(good[:len(good)-12]); err == nil {
 		t.Errorf("cut short: read %+v", r)
+	}
+}
+
+// A record is read only if its five fields, each after its length, end
+// where the digest starts.
+func TestReadRecordFields(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		fields []byte
+		ok     bool
+	}{
+		{"five fields", []byte{0, 0, 0, 1, 'x', 0}, true},
+		{"four fields", []byte{0, 0, 0, 1, 'x'}, false},
+		{"a byte after the fifth", []byte{0, 0, 0, 0, 0, 0}, false},
+		{"first field one byte too long", []byte{5, 0, 0, 0, 0}, false},
+		{"first field over maxField", slices.Concat([]byte{maxField + 1}, make([]byte, maxField+1+4)), false},
+	} {
+		b := appendRecord(nil, Record{Seq: 1, Kind: Request})[:header]
+		b = slices.Concat(b, c.fields, make([]byte, 32+7)) // digest and padding
+		binary.BigEndian.PutUint32(b, uint32(header+len(c.fields)+32))
+		fixCRC(b)
+		if r, _, err := readRecord(b); (err == nil) != c.ok {
+			t.Errorf("%s: read %+v, %v; want read %t", c.name, r, err, c.ok)
+		}
 	}
 }
 
