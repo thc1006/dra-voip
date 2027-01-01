@@ -55,6 +55,13 @@ does not take gets no response, and neither does an INVITE that it refuses or a
 second BYE. If it ends before the caller hangs up, by an error or by `-limit`,
 it sends no BYE.
 
+`-answered DIR` names a directory in which the gateway keeps every call it
+answers. The entry is on disk before the first 200 OK. A gateway started again
+with the same directory refuses such a call with 486, so an INVITE that the
+proxy repeats does not play the reply twice. If the gateway dies between the
+entry and the 200 OK, nobody answers that call. Make the directory yourself and
+do not empty it: the gateway never makes one, and removes no entry.
+
 When the caller's audio has three loud frames in a row, the reply stops. After
 ten quiet ones the next turn begins. Only the first RTP source (SSRC) of the
 caller counts, and packets that come again do not. This works for test tones and

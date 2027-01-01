@@ -126,6 +126,7 @@ func run() error {
 	flag.StringVar(&c.Runtime, "runtime", "", "its runtime: gvisor or microvm")
 	flag.StringVar(&e.Extension, "extension", "9910", "number to answer")
 	flag.DurationVar(&e.Budget, "budget", 500*time.Millisecond, "time for the worker's reply, before the fallback tone")
+	flag.StringVar(&e.Answered, "answered", "", "existing directory that keeps the calls answered, to refuse them after a restart")
 	flag.BoolVar(&e.Session.Live, "live", false, "send the audio")
 	flag.StringVar(&e.Session.Tenant, "tenant", "lab", "label for the event log")
 	flag.Parse()

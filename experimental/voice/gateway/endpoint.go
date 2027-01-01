@@ -24,6 +24,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/netip"
 	"strings"
@@ -47,6 +48,7 @@ type Endpoint struct {
 	Audio      [][]byte // 20 ms of PCMU each
 	Worker     voice.Backend
 	Budget     time.Duration // for a worker's reply
+	Answered   string        // directory of the calls answered, or none
 	Session    voice.Config
 }
 
@@ -84,11 +86,12 @@ type call struct {
 	*Endpoint
 	tag      string
 	invite   request
-	answer   []byte // the 200 OK, or nil before the INVITE
+	answer   []byte // the final response, or nil before the INVITE
 	out      stream
-	answered time.Time // the first 200 OK
+	answered time.Time // when answer was first sent
 	resend   time.Time
-	wait     time.Duration // between the last 200 OK and resend
+	wait     time.Duration // between the last answer and resend
+	refused  bool          // by answer
 
 	session  *voice.Session // nil before the ACK
 	attempts []*voice.Attempt
@@ -97,7 +100,8 @@ type call struct {
 	caller   speech
 }
 
-// Serve returns nil once the caller hung up. It sends no BYE of its own.
+// Serve returns nil once the caller hung up, or took the refusal of a call in
+// Answered. It sends no BYE of its own.
 func (e *Endpoint) Serve(ctx context.Context) (err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	sip, media := make(chan datagram, 16), make(chan datagram, 32)
@@ -180,6 +184,8 @@ func (c *call) request(ctx context.Context, r request) (ended bool, err error) {
 		return false, nil
 	}
 	switch {
+	case r.method == "ACK" && r.seq == c.invite.seq && c.refused:
+		return true, nil
 	case r.method == "ACK" && r.seq == c.invite.seq && c.session == nil:
 		if c.session, err = voice.Open(c.Session); err != nil {
 			return false, err
@@ -196,21 +202,42 @@ func (c *call) request(ctx context.Context, r request) (ended bool, err error) {
 
 // ring answers the first INVITE it can take, and its retransmissions.
 func (c *call) ring(r request) error {
-	if c.answer == nil {
-		to, err := c.offer(r)
-		if err != nil {
+	if c.answer != nil {
+		if !bytes.Equal(r.Bytes(), c.invite.Bytes()) {
 			return nil
 		}
-		local := port(c.Media)
-		sdp := strings.Replace(sipua.SDP(local.Addr().String()), "audio 4000 ", fmt.Sprintf("audio %d ", local.Port()), 1)
-		contact := fmt.Sprintf("<sip:%s@%s>", c.Extension, port(c.SIP))
-		c.invite, c.out.to = r, to
-		c.answer = sipua.Reply(r.Msg, "200 OK", c.tag, contact, sdp).Bytes()
-		c.answered, c.wait = time.Now(), 500*time.Millisecond // T1 of RFC 3261
-		c.resend = c.answered.Add(c.wait)
-	} else if !bytes.Equal(r.Bytes(), c.invite.Bytes()) {
+		return sendUDP(c.SIP, c.answer, c.Proxy)
+	}
+	to, err := c.offer(r)
+	if err != nil {
 		return nil
 	}
+	c.invite, c.out.to = r, to
+	return c.pickUp()
+}
+
+// pickUp answers the call, or refuses one that Answered has already.
+func (c *call) pickUp() error {
+	if c.Answered != "" {
+		err := reserve(c.Answered, c.Session.Tenant, c.invite)
+		if errors.Is(err, fs.ErrExist) {
+			c.refused = true
+			return c.respond("486 Busy Here", "", "")
+		}
+		if err != nil {
+			return err
+		}
+	}
+	local := port(c.Media)
+	sdp := strings.Replace(sipua.SDP(local.Addr().String()), "audio 4000 ", fmt.Sprintf("audio %d ", local.Port()), 1)
+	return c.respond("200 OK", fmt.Sprintf("<sip:%s@%s>", c.Extension, port(c.SIP)), sdp)
+}
+
+// respond sends the final response to the INVITE for the first time.
+func (c *call) respond(status, contact, sdp string) error {
+	c.answer = sipua.Reply(c.invite.Msg, status, c.tag, contact, sdp).Bytes()
+	c.answered, c.wait = time.Now(), 500*time.Millisecond // T1 of RFC 3261
+	c.resend = c.answered.Add(c.wait)
 	return sendUDP(c.SIP, c.answer, c.Proxy)
 }
 
@@ -273,11 +300,11 @@ func (c *call) tick(ctx context.Context, now time.Time) error {
 	return err
 }
 
-// repeatAnswer sends the 200 OK again while there is no ACK, as RFC 3261
-// section 13.3.1.4 has it.
+// repeatAnswer sends the answer again while there is no ACK, as RFC 3261
+// sections 13.3.1.4 and 17.2.1 have it.
 func (c *call) repeatAnswer(now time.Time) error {
 	if now.Sub(c.answered) >= 32*time.Second {
-		return errors.New("no ACK to the 200 OK")
+		return errors.New("no ACK to the answer")
 	}
 	if now.Before(c.resend) {
 		return nil
