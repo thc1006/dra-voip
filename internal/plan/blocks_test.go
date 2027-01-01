@@ -199,6 +199,11 @@ func TestAddBlockRefuses(t *testing.T) {
 			b := f.records[recB]
 			b.Owners[0].NodeName, b.Blocks = "worker-a", out.Records[1].Blocks[:1]
 		}, "bindTuple: relayBackend: " + labA1},
+		"the port of /readyz": {func(out *Output, _ *fakeClient) {
+			r := out.Records[0]
+			r.Blocks[0].RelayBackend.Port = endpoint.NodeReadyzPort
+			r.Blocks[0].Name = nameOf(r.Realm, r.LocalIP, r.Blocks[0])
+		}, "with dra-voip-node /readyz"},
 		"another record's block does not parse": {func(out *Output, f *fakeClient) {
 			b := f.records[recB]
 			b.Blocks = out.Records[1].Blocks[:1]
@@ -295,8 +300,7 @@ func TestAddBlockAgainNamesCollisions(t *testing.T) {
 			b.Blocks = nil
 			e := &a.Blocks[1]
 			e.MediaFirst, e.MediaLast = a.Blocks[0].MediaFirst, a.Blocks[0].MediaLast
-			blk, _ := endpoint.ParseBlockEntry(v1alpha1.EndpointOwnershipSpec{Realm: a.Realm, LocalIP: a.LocalIP}, *e)
-			e.Name = endpoint.DeviceName(blk)
+			e.Name = nameOf(a.Realm, a.LocalIP, *e)
 		}, "retiredUnclean: media: ", true},
 	} {
 		out, f := sharedCluster(t)
@@ -326,10 +330,7 @@ func TestAddBlockReusedPorts(t *testing.T) {
 	blocks := out.Records[0].Blocks
 	blocks[0].Retired = true
 	e := &blocks[2] // blocks[1] is unrelated
-	named := func() {
-		b, _ := endpoint.ParseBlockEntry(v1alpha1.EndpointOwnershipSpec{Realm: out.Records[0].Realm, LocalIP: out.Records[0].LocalIP}, *e)
-		e.Name = endpoint.DeviceName(b)
-	}
+	named := func() { e.Name = nameOf(out.Records[0].Realm, out.Records[0].LocalIP, *e) }
 	gate := e.GateIngress
 	e.GateIngress = blocks[0].GateIngress
 	named()
