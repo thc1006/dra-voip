@@ -618,6 +618,47 @@ func (tn *testNode) gen(t *testing.T) (state.Gen, error) {
 	return g, err
 }
 
+// The scan of row 6 covers each port of an entry that does not parse,
+// retired or not. A socket on one makes row 9, which kills the relay on the
+// gateIngress. Without one, a retired entry does not hold back row 6.
+func TestInitializeScansBadEntry(t *testing.T) {
+	for _, c := range []struct {
+		port string
+		held sockdiag.Socket
+		row  int
+	}{
+		{"gateIngress", sockdiag.Socket{Proto: sockdiag.UDP, Local: netip.MustParseAddrPort("10.77.0.11:25001")}, 9},
+		{"media", sockdiag.Socket{Proto: sockdiag.UDP, Local: netip.MustParseAddrPort("10.77.0.11:20255")}, 9},
+		{"relayBackend", sockdiag.Socket{Proto: sockdiag.TCP, Local: netip.MustParseAddrPort("127.0.0.1:26001")}, 9},
+		{"no port", sockdiag.Socket{Proto: sockdiag.UDP, Local: netip.MustParseAddrPort("10.77.0.11:25002")}, 6},
+	} {
+		for _, retired := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, retired %t", c.port, retired), func(t *testing.T) {
+				tn := newStartNode(t)
+				tn.api.eo.Spec.Blocks[0].AdvertisedIP, tn.api.eo.Spec.Blocks[0].Retired = badIP, retired
+				relay := tn.relayOnGate(t)
+				held := c.held
+				held.Inode = tn.dumps[sockdiag.UDP].Sockets[0].Inode
+				tn.setDumps(map[sockdiag.Proto]sockdiag.Dump{held.Proto: {Complete: true, Sockets: []sockdiag.Socket{held}}})
+				err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy())
+				if _, ok := errors.AsType[*endpoint.UndecidedError](err); ok == retired {
+					t.Error(err)
+				}
+				st := tn.api.eo.Status
+				if got := len(st.Conflicts); (got == 1) != (c.row == 9) {
+					t.Errorf("%d conflicts on row %d", got, c.row)
+				}
+				if initialized := st.Generation == 1; initialized != (c.row == 6 && retired) {
+					t.Errorf("row %d: initialized: %t", c.row, initialized)
+				}
+				if c.port == "gateIngress" {
+					checkKilled(t, relay)
+				}
+			})
+		}
+	}
+}
+
 // The scan of row 6 covers a retired block too. With no socket on it the
 // record is initialized without that block; a relay on it makes row 9,
 // which kills the relay and isolates every block.
