@@ -158,6 +158,23 @@ func TestRemoveJournalDirs(t *testing.T) {
 	}
 }
 
+// RemoveConfigDir refuses what is no UID and keeps every claim's directory.
+func TestRemoveConfigDirUID(t *testing.T) {
+	claims := filepath.Join(t.TempDir(), "claims")
+	dir := filepath.Join(claims, testUID)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, uid := range []string{"", ".", ".."} {
+		if err := RemoveConfigDir(claims, uid); err == nil {
+			t.Errorf("RemoveConfigDir accepted UID %q", uid)
+		}
+		if _, err := os.Lstat(dir); err != nil {
+			t.Fatalf("after UID %q: %v", uid, err)
+		}
+	}
+}
+
 // Each step of a removal returns its error.
 func TestRemoveFails(t *testing.T) {
 	old := lchown
