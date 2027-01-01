@@ -188,6 +188,18 @@ packets() {
   tcpdump -nn -r - "$1" <"$out/worker.pcap" 2>/dev/null | wc -l
 }
 
+# block_packets A B POD_JSON PORTS... counts the packets between the UAs at
+# A and B and PORTS, each "port N" or "portrange N-M", of the relay POD_JSON
+# names. A UA's own port may have a number in the relay's block.
+block_packets() {
+  local ip ports filter=
+  ip=$(jq -r .ip <<<"$3")
+  for ports in "${@:4}"; do
+    filter+="${filter:+ or }(src host $ip and src $ports) or (dst host $ip and dst $ports)"
+  done
+  packets "(host $1 or host $2) and ($filter)"
+}
+
 # ng FROM POD_JSON CALL_ID counts the NG requests from FROM to the gate of
 # the relay POD_JSON names, in the worker's capture, that carry CALL_ID.
 # A failed read fails, not counts 0.
@@ -280,9 +292,9 @@ calls=("ua-a ua-b" "ua-c ua-d")
 for i in 0 1; do
   read -r x y <<<"${calls[i]}"
   own=${relays[i]} other=${relays[1 - i]}
-  ends="(host ${at[$x]} or host ${at[$y]}) and host $(jq -r .ip <<<"$own")"
-  mine=$(packets "$ends and portrange $(jq -r '"\(.mediaFirst)-\(.mediaLast)"' <<<"$own")")
-  theirs=$(packets "$ends and (portrange $(jq -r '"\(.mediaFirst)-\(.mediaLast) or port \(.gate)"' <<<"$other"))")
+  mine=$(block_packets "${at[$x]}" "${at[$y]}" "$own" "portrange $(jq -r '"\(.mediaFirst)-\(.mediaLast)"' <<<"$own")")
+  theirs=$(block_packets "${at[$x]}" "${at[$y]}" "$other" "portrange $(jq -r '"\(.mediaFirst)-\(.mediaLast)"' <<<"$other")" \
+    "port $(jq -r .gate <<<"$other")")
   echo "$x and $y: $mine packets to or from $(jq -r .pod <<<"$own")'s block, $theirs to or from $(jq -r .pod <<<"$other")'s" >>"$out/packets.txt"
   ((mine > 0 && theirs == 0)) || fail "the packets of $x's call did not stay on $(jq -r .pod <<<"$own")'s block; see $out/packets.txt"
   id=$(jq -r --arg x "$x" 'first(.directions[] | select(.from == $x)) | .callID' "$out/calls/run.json")
