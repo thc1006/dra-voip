@@ -441,6 +441,7 @@ func (k *g2) start() {
 		code, err := k.rt.Wait(ready, k.name)
 		exited(fmt.Errorf("kamailio exited with %d (%v)", code, err))
 	}()
+	// Seven times the longest wait measured beside busy loops and three more copies of the suite.
 	err := g0a.WaitLog(ready, k.rt, k.name, "G2-READY", 30*time.Second)
 	exited(nil)
 	if err != nil {
