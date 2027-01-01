@@ -237,6 +237,10 @@ func TestRows8To11(t *testing.T) {
 	}
 	checkRows(t, []rowCase{
 		{"external not initialized by the owner", func(l *Local, e *External) { e.WriterIncarnation = 1 }, 8},
+		{"external never written", func(l *Local, e *External) {
+			fresh(l, e)
+			l.HasRecord, l.Incarnation, l.LocalGen, l.AckedGen = true, 2, 5, 5
+		}, 8},
 		{"no local record, owner initialized", func(l *Local, e *External) { l.HasRecord = false }, 9},
 		{"older local record, owner initialized", func(l *Local, e *External) { l.Incarnation = 1 }, 9},
 		{"no local record, sockets found", func(l *Local, e *External) {
@@ -325,6 +329,13 @@ func TestRows12To14(t *testing.T) {
 		{"sync written, reply lost", gens(7, 5, 7), 12},
 		{"local stale", gens(7, 5, 8), 13},
 		{"external restored", gens(7, 5, 4), 14},
+		{"archive of an earlier incarnation", func(l *Local, _ *External) { l.ArchiveMarker, l.Scan = true, ScanFound }, 12},
+		{"another intent abandoned", func(l *Local, e *External) {
+			l.OpenIntents = []Intent{{TxnID: ids.TxnID{2}, Abandoned: true}}
+		}, 12},
+		{"its intent open, without the writeID", func(l *Local, e *External) {
+			l.OpenIntents = []Intent{{TxnID: e.TxnID}}
+		}, 12},
 	})
 
 	// A late CAS raises both local generations to the external one before

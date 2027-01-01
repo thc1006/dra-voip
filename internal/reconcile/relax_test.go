@@ -112,6 +112,9 @@ func TestCheckBase(t *testing.T) {
 		{"as written", Grant, func(*v1alpha1.EndpointOwnership) {}, true},
 		{"other machine", Grant, func(eo *v1alpha1.EndpointOwnership) { eo.Spec.Owners[1].MachineUUID = otherMachine }, false},
 		{"newer incarnation", AddBlock, func(eo *v1alpha1.EndpointOwnership) { eo.Spec.Owners[1].Incarnation = 3 }, false},
+		{"written by the newer incarnation", Grant, func(eo *v1alpha1.EndpointOwnership) {
+			eo.Spec.Owners[1].Incarnation, eo.Status.WriterIncarnation = 3, 3
+		}, false},
 		{"no owner", Grant, func(eo *v1alpha1.EndpointOwnership) { eo.Spec.Owners = nil }, false},
 		{"older writer", AddBlock, func(eo *v1alpha1.EndpointOwnership) { eo.Status.WriterIncarnation = 1 }, false},
 		{"older boot", AuthorizeStart, func(eo *v1alpha1.EndpointOwnership) { eo.Status.BootNonce = ids.Nonce{1}.String() }, false},
