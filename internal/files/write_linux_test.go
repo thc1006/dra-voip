@@ -150,6 +150,16 @@ func TestRemoveSyncsParent(t *testing.T) {
 	}
 }
 
+// syncDir calls fsync, which procfs refuses, and returns its error.
+func TestSyncDir(t *testing.T) {
+	dir := t.TempDir()
+	for name, want := range map[string]error{dir: nil, "/proc": syscall.EINVAL, filepath.Join(dir, "none"): os.ErrNotExist} {
+		if err := syncDir(name); !errors.Is(err, want) {
+			t.Errorf("syncDir(%q) = %v, want %v", name, err, want)
+		}
+	}
+}
+
 // The bytes of a new file are synced before it gets its name; when that
 // fails, no file is left.
 func TestWriteFileSyncsBeforeRename(t *testing.T) {
