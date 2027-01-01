@@ -165,7 +165,7 @@ func (n *Node) fill(ctx context.Context, uid string,
 // this boot and its CLOCK_BOOTTIME. Every change of a block's state but
 // isolate's goes through it, and is recorded once the transaction has
 // committed. A block with a quarantine to store moves only to Quarantined
-// first.
+// first, which forgets the reason kept for it.
 func (n *Node) commitBlockState(ctx context.Context, block string, f func(*ledgerTx, state.BlockRecord) (string, error)) error {
 	var from, to string
 	var epoch ids.EpochID
@@ -198,6 +198,9 @@ func (n *Node) commitBlockState(ctx context.Context, block string, f func(*ledge
 	})
 	if err != nil || to == from {
 		return err
+	}
+	if to == "Quarantined" {
+		n.forgetUnstored(block)
 	}
 	_ = n.Events.Record("block-state", map[string]string{"block": block, "from": from, "to": to})
 	n.observeStateTime(before, to, at)

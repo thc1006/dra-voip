@@ -253,6 +253,7 @@ func (n *Node) storeQuarantined(ctx context.Context, b endpoint.Block, reason st
 	if event == (ids.EventID{}) {
 		return nil
 	}
+	n.forgetUnstored(name)
 	_ = n.Events.Record("block-state", map[string]string{"block": name, "from": "", "to": "Quarantined"})
 	return n.blockQuarantine(ctx, event)
 }
