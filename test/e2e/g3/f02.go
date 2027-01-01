@@ -94,6 +94,14 @@ func seen[T any](file string) ([]Seen[T], error) {
 	return out, sc.Err()
 }
 
+// noneSeen says that the watch of what saw none, when versions is empty.
+func noneSeen[T any](what string, versions []T) []string {
+	if len(versions) > 0 {
+		return nil
+	}
+	return []string{"the watch of the " + what + " saw none"}
+}
+
 // Cut is what F02's run saw while worker-a was cut off from the control
 // plane: the variant; the cut's drops and releases; the times of the
 // driver's steps; relay-a's Pod and claim before the cut, and the
@@ -700,9 +708,11 @@ var probes = []string{"relay-n", "f02-probe", "f02-probe2"}
 // inside the window and before the release no claim but relay-a's and
 // f02-target's has the block, the block is not published without a
 // taint inside the window, and the probes are never bound and each has
-// a FailedScheduling event.
+// a FailedScheduling event. A watch of the claims or the Pods that saw
+// none voids it.
 func SchedulerLayer(kind string, c Cut) g1.Observation {
 	start, release, end, voids := c.window()
+	voids = slices.Concat(voids, noneSeen("claims", c.Claims), noneSeen("Pods", c.Pods))
 	node, dev := block(c.Claim)
 	var fails []string
 	for _, cl := range c.Claims {
@@ -733,9 +743,10 @@ func SchedulerLayer(kind string, c Cut) g1.Observation {
 
 // AllocationKept judges f02-allocation-kept: relay-a's claim keeps its
 // allocation and reservation through the cut, also once its Pod is
-// Terminating.
+// Terminating. A watch of the claims that saw none voids it.
 func AllocationKept(c Cut) g1.Observation {
 	start, release, voids := span(c.Injections)
+	voids = append(voids, noneSeen("claims", c.Claims)...)
 	var fails []string
 	for _, cl := range c.Claims {
 		if o := cl.Object; o.UID == c.Claim.UID && within(cl.At, start, release) && (o.Status.Allocation == nil || len(o.Status.ReservedFor) == 0 || cl.Type == "DELETED") {
@@ -794,9 +805,11 @@ func (c Cut) early(end, until time.Time, lost string) (fails, voids []string) {
 // where kubelet may end relay-a first, a first result after the window
 // that is BlockHeld by relay-a's claim counts as the refusal. A Prepare
 // belongs to the window by its call or by its result. Events that
-// the record lacks void it from the cut on, also while relay-a still ran.
+// the record lacks void it from the cut on, also while relay-a still ran,
+// and so does a watch of the Pods that saw none.
 func DriverLayer(kind string, c Cut) g1.Observation {
 	start, _, end, voids := c.window()
+	voids = append(voids, noneSeen("Pods", c.Pods)...)
 	until, lost := c.whole(start)
 	if lost != "" && (end.IsZero() || end.After(until)) {
 		voids = append(voids, "from the cut on dra-voip-node's record is not whole: "+lost)
