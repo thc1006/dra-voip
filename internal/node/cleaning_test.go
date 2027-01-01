@@ -81,6 +81,74 @@ func (tn *testNode) configDir() error {
 	return err
 }
 
+// The relay of a record that a transfer to this machine archived, also one
+// of an earlier process, is killed if it runs. Once it has ended, its
+// RelayEpoch is Ended and its config directory gone. A write without an
+// answer leaves that to the next round.
+func TestWatchEpochsAfterTransfer(t *testing.T) {
+	for _, restarted := range []bool{false, true} {
+		tn := newServedNode(t)
+		relay := sleeper(t)
+		tn.Caller = func(int, int, string) (proc.Identity, error) {
+			return proc.Identity{PID: relay.Process.Pid, StartTicks: 7, BootID: testUID}, nil
+		}
+		alive := true
+		name := tn.recorded(t, tn.started(t, &alive))
+		tn.dumps = nil
+		tn.transferHere()
+		reconcileNow := tn.reconcileRound
+		if restarted {
+			tn.relays = nil
+			reconcileNow = func(ctx context.Context) error { return tn.reconcileStart(ctx, tn.record()) }
+		}
+		if err := errors.Join(reconcileNow(t.Context()), tn.WatchEpochs(t.Context())); err != nil {
+			t.Fatalf("restarted %t: after the transfer: %v", restarted, err)
+		}
+		checkKilled(t, relay)
+		alive = false
+		tn.res.late = true
+		if err := tn.WatchEpochs(t.Context()); !errors.Is(err, context.DeadlineExceeded) || len(tn.relays) != 1 {
+			t.Errorf("restarted %t: write without an answer: %v, %d relays watched; want it returned and 1", restarted, err, len(tn.relays))
+		}
+		if err := tn.WatchEpochs(t.Context()); err != nil || len(tn.relays) != 0 {
+			t.Errorf("restarted %t: %v, %d relays still watched", restarted, err, len(tn.relays))
+		}
+		re, err := tn.res.Get(t.Context(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s := re.Status.Node; s.Phase != "Ended" || s.EndReason != "TransferInit" {
+			t.Errorf("restarted %t: RelayEpoch %s for %q, want Ended for TransferInit", restarted, s.Phase, s.EndReason)
+		}
+		if err := tn.configDir(); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("restarted %t: config directory: %v", restarted, err)
+		}
+	}
+}
+
+// An epoch whose end was recorded before the transfer keeps its own end
+// reason.
+func TestWatchEpochsAfterTransferKeepsEnd(t *testing.T) {
+	tn := newServedNode(t)
+	alive := false
+	name := tn.recorded(t, tn.started(t, &alive))
+	if err := tn.WatchEpochs(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	tn.dumps = nil
+	tn.transferHere()
+	if err := errors.Join(tn.reconcileRound(t.Context()), tn.WatchEpochs(t.Context())); err != nil {
+		t.Fatal(err)
+	}
+	re, err := tn.res.Get(t.Context(), name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := re.Status.Node; s.Phase != "Ended" || s.EndReason != "RelayEnded" {
+		t.Errorf("RelayEpoch %s for %q, want Ended for RelayEnded", s.Phase, s.EndReason)
+	}
+}
+
 // The relay ends before Unprepare: its epoch retires and the block goes
 // to Cleaning, and the config directory waits for Unprepare.
 func TestRelayEndBeforeUnprepare(t *testing.T) {
