@@ -74,6 +74,11 @@ func TestAcquireWait(t *testing.T) {
 	if _, _, err := Acquire(ctx, PerUID, l, 0); !errors.Is(err, context.Canceled) {
 		t.Errorf("canceled wait: %v", err)
 	}
+	waiting, cancelWait := context.WithCancel(context.Background())
+	time.AfterFunc(20*time.Millisecond, cancelWait)
+	if _, _, err := Acquire(waiting, PerUID, l, time.Minute); !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled while waiting: %v", err)
+	}
 	// Not even a free lock, whichever way a select would go.
 	for range 10 {
 		if _, _, err := Acquire(ctx, PerUID, NewLock(), 0); !errors.Is(err, context.Canceled) {
