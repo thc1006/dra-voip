@@ -68,7 +68,7 @@ func auditSeries(args []string, stdout, stderr io.Writer) int {
 			verdicts[s.CaseID] = append(verdicts[s.CaseID], s.Verdict)
 		}
 	}
-	if err := oneCommit(c, "", fs.Args()[1:]); err != nil {
+	if err := oneBuild(c, "", fs.Args()[1:]); err != nil {
 		_, _ = fmt.Fprintf(stderr, "%s series %d: %v\n", c.ID, *series, err)
 		return 1
 	}
@@ -113,7 +113,7 @@ func auditCheck(args []string, stdout, stderr io.Writer) int {
 		c := cases[slices.IndexFunc(cases, func(c g3.Case) bool { return c.ID == id })].OnLab()
 		sums, err := auditAttempt(c, *series, *attempt, "check", filepath.Join(fs.Arg(1), id))
 		if err == nil {
-			err = oneCommit(c, runjson.Commit(*commit), fs.Args()[1:])
+			err = oneBuild(c, runjson.Commit(*commit), fs.Args()[1:])
 		}
 		if err != nil {
 			_, _ = fmt.Fprintf(stderr, "%s: %v\n", id, err)
@@ -274,12 +274,17 @@ func auditSummary(a g1.Attempt, dir string, check []byte) (g1.Summary, error) {
 	return s, err
 }
 
-// oneCommit fails unless all runs of c in the evidence are of commit, or of
-// the first run's when it is empty.
-func oneCommit(c g3.Case, commit runjson.Commit, evidence []string) error {
-	for _, dir := range evidence {
+// oneBuild fails unless all runs of c in the evidence are of commit, or of
+// the first run's when it is empty, and each variant had the same images in
+// every attempt. Two variants may differ in their images.
+func oneBuild(c g3.Case, commit runjson.Commit, evidence []string) error {
+	images := map[string][]string{} // by variant, in the first attempt
+	for n, dir := range evidence {
 		for _, v := range c.Variants {
-			var r struct{ Commits runjson.Commits }
+			var r struct {
+				Commits runjson.Commits
+				Build   struct{ Images []runjson.Image }
+			}
 			vdir := filepath.Join(dir, c.ID, v.Name)
 			if err := g2.ReadJSON(vdir, "run.json", &r); err != nil {
 				return err
@@ -289,6 +294,17 @@ func oneCommit(c g3.Case, commit runjson.Commit, evidence []string) error {
 			}
 			if commit == "" || r.Commits.Test != commit {
 				return fmt.Errorf("%s is of commit %q, not %q", vdir, r.Commits.Test, commit)
+			}
+			var ids []string
+			for _, i := range r.Build.Images {
+				ids = append(ids, fmt.Sprintf("%s %s", i.Name, i.ID))
+			}
+			slices.Sort(ids)
+			if n == 0 {
+				images[v.Name] = ids
+			}
+			if !slices.Equal(ids, images[v.Name]) {
+				return fmt.Errorf("%s has the images %q, the first attempt %q", vdir, ids, images[v.Name])
 			}
 		}
 	}

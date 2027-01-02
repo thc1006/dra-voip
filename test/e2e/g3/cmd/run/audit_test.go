@@ -306,8 +306,42 @@ func TestOneCommit(t *testing.T) {
 			}
 		}
 		labfake.WriteFiles(t, files)
-		if err := oneCommit(c, "", evidence); (err == nil) != (other == 6) {
+		if err := oneBuild(c, "", evidence); (err == nil) != (other == 6) {
 			t.Errorf("run %d at another commit: %v", other, err)
+		}
+	}
+}
+
+// Each variant has the same images in every attempt.
+func TestSameImages(t *testing.T) {
+	const a, a2, b = `{"name": "a", "id": "sha256:1"}`, `{"name": "a", "id": "sha256:2"}`, `{"name": "b", "id": "sha256:3"}`
+	c := g3.Case{ID: "T00", Variants: []g3.Variant{{Name: "one"}, {Name: "two"}}}
+	for _, tc := range []struct {
+		name string
+		two  [3]string // the images of variant two in each attempt; one has a
+		ok   bool
+	}{
+		{"the same", [3]string{a, a, a}, true},
+		{"others than variant one", [3]string{a2, a2, a2}, true},
+		{"in another order", [3]string{a + "," + b, b + "," + a, a + "," + b}, true},
+		{"another ID in attempt 2", [3]string{a, a2, a}, false},
+		{"another ID in attempt 1", [3]string{a2, a, a}, false},
+		{"one more in attempt 3", [3]string{a, a, a + "," + b}, false},
+		{"none in attempt 3", [3]string{a, a, ""}, false},
+	} {
+		root := t.TempDir()
+		var evidence []string
+		files := map[string]string{}
+		for i, two := range tc.two {
+			dir := filepath.Join(root, strconv.Itoa(i))
+			evidence = append(evidence, dir)
+			for name, images := range map[string]string{"one": a, "two": two} {
+				files[filepath.Join(dir, "T00", name, "run.json")] = `{"commits": {"test": "c0ffee"}, "build": {"images": [` + images + `]}}`
+			}
+		}
+		labfake.WriteFiles(t, files)
+		if err := oneBuild(c, "", evidence); (err == nil) != tc.ok {
+			t.Errorf("%s: oneBuild() = %v, want ok %v", tc.name, err, tc.ok)
 		}
 	}
 }
