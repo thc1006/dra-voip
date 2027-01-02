@@ -178,6 +178,9 @@ func sessionRefresh(hops [2]sipHop, st capture.Stats, voids []string) g1.Observa
 	for _, t := range sent {
 		p := relayed(t, hops, txns)
 		switch code := t.code(); {
+		case p.code() != "" && p.code()[0] != '2':
+			fails = append(fails, fmt.Sprintf("the other UA answered %s with %q", t, p.resp.Start))
+			continue
 		case code == "":
 			absent("%s got no final response", t)
 			continue

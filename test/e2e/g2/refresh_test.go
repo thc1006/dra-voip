@@ -106,6 +106,14 @@ func TestSessionRefresh(t *testing.T) {
 		{"an UPDATE without a response", unanswered, capture.Stats{}, "fail", "no final response"},
 		{"an UPDATE without a response in a cut capture", unanswered, cut, "void", "inside a record"},
 		{"Kamailio answers an UPDATE", func(us []capture.UDP) []capture.UDP { return slices.Delete(us, 21, 23) }, capture.Stats{}, "fail", "the other UA did not answer"},
+		{"ua-b refuses an UPDATE, Kamailio sends ua-a a 200", func(us []capture.UDP) []capture.UDP {
+			edit(us[22:23], "200 OK", "481 Call/Transaction Does Not Exist")
+			return us
+		}, capture.Stats{}, "fail", "with \"SIP/2.0 481"},
+		{"ua-b refuses an UPDATE, ua-a gets no response, in a cut capture", func(us []capture.UDP) []capture.UDP {
+			edit(us[22:23], "200 OK", "481 Call/Transaction Does Not Exist")
+			return slices.Delete(us, 23, 24)
+		}, cut, "fail", "with \"SIP/2.0 481"},
 		{"Kamailio changes the interval", func(us []capture.UDP) []capture.UDP {
 			edit(us[1:2], "Expires: 90", "Expires: 1800")
 			return us
