@@ -103,22 +103,23 @@ plan checks the blocks of an inventory FILE and writes each record's blocks,
 named by device name, to a new file -o. It prints a line for each wrong field
 or collision and then writes nothing.
 
-add-block appends to the record NAME the blocks that the plan FILE, written
-by plan, has for it after the ones it has, unless one collides with a block
-of any record in the cluster, or a relay runs on a block that neither a
-record nor the plan has. It checks both again after the write and fails on
-either. Run one add-block at a time in a cluster. With -witness-source
-kamailio, the cluster's witness source, it first creates the SetAuthority of
-each planned block's set and waits for the Kamailio executor to load the
-sets, one each 10 seconds: up to two minutes, and 12 seconds more for each
-set. Run it again to finish one that timed out. Run the nft install script on
-the record's node again before relays use the new blocks. With
--address-partitions, for a cluster with the chart value
-node.addressPartitions, it first gives the media ports of each planned block
-that is not retired to the record in the AddressPartition of the block's
-advertised address, and stops if another record has one of them. Run it so
-for every record before that value is set; it then writes only the ranges.
-Ports that another record had need -revocation-ref REF, which names the
+add-block appends to the record NAME the blocks that the plan FILE, written by
+plan, has for it after the ones it has, unless one collides with a block of any
+record in the cluster, or a relay runs on a block that neither a record nor the
+plan has, or on one of these blocks on another node or machine than the
+record's owner, or at a later incarnation. It checks all this again after the
+write and fails on any; run again, it does not report a relay of an earlier
+owner. Run one add-block at a time in a cluster. With -witness-source kamailio,
+the cluster's witness source, it first creates the SetAuthority of each planned
+block's set and waits for the Kamailio executor to load the sets, one each 10
+seconds: up to two minutes, and 12 seconds more for each set. Run it again to
+finish one that timed out. Run the nft install script on the record's node
+again before relays use the new blocks. With -address-partitions, for a cluster
+with the chart value node.addressPartitions, it first gives the media ports of
+each planned block that is not retired to the record in the AddressPartition of
+the block's advertised address, and stops if another record has one of them.
+Run it so for every record before that value is set; it then writes only the
+ranges. Ports that another record had need -revocation-ref REF, which names the
 evidence that the ingress no longer forwards them there.
 
 retire sets retired on the block DEVICE of the record NAME. With

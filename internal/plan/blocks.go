@@ -34,11 +34,13 @@ import (
 // offers the block. Once the record has every planned block, it disables
 // the sets of the retired blocks that the record's status lists retired,
 // and fails if a block that is not retired collides or a relay runs on a
-// block that neither a record nor out has. It adds none while such a relay
-// runs. It claims the ports of every planned block before it writes one, and
-// again after, when it also looks for collisions and relays once more. It
-// stops before a block that has ports of a retired one it adds, which that
-// one's node must first report clean, and fails.
+// block that neither a record nor out has, or on one of the record's on a
+// node that never owned it. It adds none while such a relay runs, or one on
+// a missing block that the last owner did not start. It claims the ports of
+// every planned block before it writes one, and again after, when it also
+// looks for collisions and relays once more. It stops before a block that
+// has ports of a retired one it adds, which that one's node must first
+// report clean, and fails.
 func AddBlock(ctx context.Context, c Client, sets Sets, claims *Claimer, out *Output, name string) ([]v1alpha1.BlockEntry, error) {
 	i := slices.IndexFunc(out.Records, func(r OutputRecord) bool { return r.Name == name })
 	if i < 0 {
@@ -59,7 +61,7 @@ func AddBlock(ctx context.Context, c Client, sets Sets, claims *Claimer, out *Ou
 		case n == len(planned.Blocks):
 			// A collision or a relay is reported after the rest, which a
 			// restore needs.
-			hit := errors.Join(checkHeld(ctx, c, r), checkRelays(ctx, c, out))
+			hit := errors.Join(checkHeld(ctx, c, r), checkRelays(ctx, c, out, r.Blocks, neverOwner(r)))
 			if err := claims.claim(ctx, c, r, planned.Blocks); err != nil {
 				return nil, errors.Join(hit, err)
 			}
@@ -68,10 +70,11 @@ func AddBlock(ctx context.Context, c Client, sets Sets, claims *Claimer, out *Ou
 			}
 			return nil, errors.Join(hit, disableRetired(ctx, c, sets, r))
 		}
-		if err := checkRelays(ctx, c, out); err != nil {
+		missing := planned.Blocks[n:]
+		if err := checkRelays(ctx, c, out, missing, notLastOwner(r)); err != nil {
 			return nil, err
 		}
-		add, reused, err := beforeReuse(r, planned.Blocks[n:])
+		add, reused, err := beforeReuse(r, missing)
 		if err != nil {
 			return nil, err
 		}
@@ -88,7 +91,7 @@ func AddBlock(ctx context.Context, c Client, sets Sets, claims *Claimer, out *Ou
 		// blocks that other records gained meanwhile. After the claim, a
 		// record that released these ports can gain none that its node
 		// publishes.
-		if err := checkRelays(ctx, c, out); err != nil {
+		if err := checkRelays(ctx, c, out, missing, notLastOwner(r)); err != nil {
 			return nil, err
 		}
 		if err := checkNew(ctx, c, r, add); err != nil {
@@ -113,15 +116,16 @@ func AddBlock(ctx context.Context, c Client, sets Sets, claims *Claimer, out *Ou
 		if err := checkNew(ctx, c, &had, add); err != nil {
 			errs = append(errs, fmt.Errorf("the new blocks are in %s, but the check for collisions after the write failed: %w", name, err))
 		}
-		if err := checkRelays(ctx, c, out); err != nil {
-			errs = append(errs, fmt.Errorf("the new blocks are in %s, but the check for relays after the write failed: %w", name, err))
+		if err := checkRelays(ctx, c, out, missing, notLastOwner(r)); err != nil {
+			errs = append(errs, fmt.Errorf("the new blocks are in %s, but the check for relays after the write failed; "+
+				"run again, add-block does not report a relay of an earlier owner: %w", name, err))
 		}
 		if len(errs) > 0 {
 			return add, errors.Join(errs...)
 		}
 		if reused != "" {
 			return add, fmt.Errorf("%d of the %d missing blocks are in %s; the next has ports of the retired block %s: wait until status.retiredBlocks names %s with clean true, then run add-block again",
-				len(add), len(planned.Blocks)-n, name, reused, reused)
+				len(add), len(missing), name, reused, reused)
 		}
 		return add, nil
 	}
@@ -147,9 +151,44 @@ func beforeReuse(r *Record, add []v1alpha1.BlockEntry) ([]v1alpha1.BlockEntry, s
 	return add, "", nil
 }
 
+// notOwner is the error for a relay of who on a block of a record.
+const notOwner = "%s, which does not own the record, has a relay on its block %s: wait for its end, or fence its machine and delete the RelayEpoch"
+
+// neverOwner refuses a relay unless its node is or was an owner of r.
+func neverOwner(r *Record) func(v1alpha1.RelayEpochSpec) string {
+	return func(s v1alpha1.RelayEpochSpec) string {
+		if slices.ContainsFunc(r.Owners, func(o Owner) bool { return o.NodeName == s.Node }) {
+			return ""
+		}
+		return fmt.Sprintf(notOwner, "node "+s.Node, s.Block)
+	}
+}
+
+// notLastOwner refuses a relay unless its node is that of r's last owner. Then
+// it refuses one of a later incarnation, or of one at which another machine
+// owned r.
+func notLastOwner(r *Record) func(v1alpha1.RelayEpochSpec) string {
+	last := r.Owners[len(r.Owners)-1]
+	return func(s v1alpha1.RelayEpochSpec) string {
+		if s.Node != last.NodeName {
+			return fmt.Sprintf(notOwner, "node "+s.Node, s.Block)
+		}
+		if s.Incarnation > last.Incarnation {
+			return fmt.Sprintf("node %s has a relay on block %s at incarnation %d, later than the last owner's: reenroll the record first, or, if its machine is fenced, delete the RelayEpoch",
+				s.Node, s.Block, s.Incarnation)
+		}
+		for _, o := range r.Owners {
+			if o.Incarnation == s.Incarnation && o.MachineUUID != last.MachineUUID {
+				return fmt.Sprintf(notOwner, fmt.Sprintf("machine %s of node %s", o.MachineUUID, s.Node), s.Block)
+			}
+		}
+		return ""
+	}
+}
+
 // checkRelays fails for each relay that has not ended on a block that neither
-// a record nor out has.
-func checkRelays(ctx context.Context, c Client, out *Output) error {
+// a record nor out has, or on one of blocks if refuse says why.
+func checkRelays(ctx context.Context, c Client, out *Output, blocks []v1alpha1.BlockEntry, refuse func(v1alpha1.RelayEpochSpec) string) error {
 	relays, err := c.Relays(ctx)
 	if err != nil {
 		return err
@@ -171,8 +210,17 @@ func checkRelays(ctx context.Context, c Client, out *Output) error {
 	}
 	var errs []error
 	for _, re := range relays {
-		if !known[re.Spec.Block] && re.Status.Node.Phase != "Ended" {
+		if re.Status.Node.Phase == "Ended" {
+			continue
+		}
+		ours := slices.ContainsFunc(blocks, func(b v1alpha1.BlockEntry) bool { return b.Name == re.Spec.Block })
+		switch {
+		case !known[re.Spec.Block]:
 			errs = append(errs, fmt.Errorf("RelayEpoch %s: node %s has a relay on block %s, which neither a record nor the plan has", re.Name, re.Spec.Node, re.Spec.Block))
+		case ours:
+			if why := refuse(re.Spec); why != "" {
+				errs = append(errs, fmt.Errorf("RelayEpoch %s: %s", re.Name, why))
+			}
 		}
 	}
 	return errors.Join(errs...)
