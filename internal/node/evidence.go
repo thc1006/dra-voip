@@ -29,9 +29,8 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
-// evidenceRetry is how long an answer that does not hold stands before
-// the node asks again (design L1138).
-const evidenceRetry = 5 * time.Second
+// evidenceRetry is the least time between two requests (design L1138).
+const evidenceRetry = time.Second
 
 // evidenceAsk is a request for Kamailio's cleaning evidence of an epoch,
 // made at CLOCK_BOOTTIME at, whether the answer to it held, and whether
@@ -98,7 +97,7 @@ func (n *Node) cleaningEvidence(ctx context.Context, re *v1alpha1.RelayEpoch, ep
 		ask.held = !ev.Untrusted && ev.FirstToken == e.RegisteredToken && ev.TokenStable && ev.OutOfCandidates &&
 			ev.Profiles == 0 && ev.Unterminated == 0 && ev.RemainingWaitMillis == 0
 	}
-	if !ok || answered && !ask.held && time.Duration(n.Boottime()-ask.at) >= evidenceRetry {
+	if !ok || answered && !ask.held && !ev.Untrusted && time.Duration(n.Boottime()-ask.at) >= evidenceRetry {
 		ask = evidenceAsk{at: n.Boottime(), floor: ask.floor}
 		rand.Read(ask.nonce[:])
 	}
