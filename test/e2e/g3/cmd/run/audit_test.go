@@ -155,11 +155,18 @@ func TestAuditSeriesRefuses(t *testing.T) {
 		"also/NG04/series-2-attempt-2.json", "also/NG04/listen/run.json"} {
 		wantRefused(t, append(args, dirs...), filepath.Join(dirs[1], "M17", name), "", " ")
 	}
+	sums, err := os.ReadFile(filepath.Join(dirs[1], "M17", "SHA256SUMS"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct{ name, from, to string }{
 		{"end-revert.txt", "", "labctl: x\n"},
 		{"end-check.txt", "ok a", "FAIL a: x"},
 		{"end-check.txt", "ok b", "FAIL b: x"},
 		{"SHA256SUMS", "attempt-2", "attempt-1"},
+		{"SHA256SUMS", "", "x"},
+		{"SHA256SUMS", "", string(sums)},
+		{"SHA256SUMS", "", strings.Repeat("0", 64) + string(sums[64:])},
 		{"listen/verdict.json", `"PASS"`, `"FAIL"`},
 		{"listen/verdict.json", `"M17"`, `"M16"`},
 		{"listen/verdict.json", `"holds"`, `"fail"`},
