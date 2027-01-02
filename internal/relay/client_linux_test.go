@@ -215,6 +215,40 @@ func TestSecondReplyEndsConnection(t *testing.T) {
 	}
 }
 
+func TestBadLineEndsConnection(t *testing.T) {
+	for _, line := range []string{`{"v":2,"push":"Other"}`, `{"v":2,"op":1}`} {
+		c, l := rawNode(t, 2)
+		if err := c.connect(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		n := c.conn
+		conn, _ := accept(t, l)
+		if _, err := conn.Write([]byte(line + "\n")); err != nil {
+			t.Fatal(err)
+		}
+		receive(t, n.ended)
+		if n.err == nil || errors.Is(n.err, io.EOF) {
+			t.Errorf("%s: the reader ended with %v, want a decoding error", line, n.err)
+		}
+	}
+}
+
+func TestNodeCloseEndsConnection(t *testing.T) {
+	c, l := rawNode(t, 2)
+	if err := c.connect(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	n := c.conn
+	conn, _ := accept(t, l)
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, n.ended)
+	if !errors.Is(n.err, io.EOF) {
+		t.Errorf("the reader ended with %v, want %v", n.err, io.EOF)
+	}
+}
+
 func TestPushesDoNotStallTheNode(t *testing.T) {
 	c, l := rawNode(t, 2)
 	done := call(c, authority.Request{Op: authority.OpAuthorizeStart})

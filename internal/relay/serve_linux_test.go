@@ -363,6 +363,7 @@ func TestReadyOnceRegistered(t *testing.T) {
 				t.Fatal(err)
 			}
 			if early {
+				answer(t, conn, r, authority.Unavailable)
 				answer(t, conn, r, authority.OK)
 			}
 			awaitReady(t)
@@ -377,6 +378,31 @@ func TestReadyOnceRegistered(t *testing.T) {
 				t.Errorf("Serve: %v", err)
 			}
 		})
+	}
+}
+
+// A ready socket that another listener has ends the relay.
+func TestReadySocketTaken(t *testing.T) {
+	l, err := net.Listen("unix", readyName(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	c, _, conn, r := authorized(t)
+	path := filepath.Join(t.TempDir(), "journal")
+	_, done := serveGate(t, t.Context(), c, demoEndpoint(t), udp(t), newJournal(t, path, 1<<20), io.Discard)
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	answer(t, conn, r, authority.OK)
+	answer(t, conn, r, authority.OK, authority.Push{V: 2, Push: authority.PushRegistered, Epoch: epoch})
+	err = receive(t, done)
+	if !errors.Is(err, syscall.EADDRINUSE) {
+		t.Fatalf("Serve: %v, want EADDRINUSE", err)
+	}
+	rs, rerr := journal.Records(path)
+	if rerr != nil || len(rs) != 1 || rs[0].Kind != journal.Terminated || rs[0].Result != err.Error() {
+		t.Errorf("journal %+v, %v; want the termination alone, for %q", rs, rerr, err)
 	}
 }
 
@@ -1304,6 +1330,29 @@ func TestRegisterRetriesWithoutBudget(t *testing.T) {
 			t.Errorf("%d requests, log %q", n.requests, log.String())
 		}
 	})
+}
+
+// The pushes that wait count together, whatever comes after one, also when
+// Pushes was full.
+func TestPushed(t *testing.T) {
+	registered := authority.Push{V: 2, Push: authority.PushRegistered, Epoch: epoch}
+	c := NewClient(nil, 2)
+	for _, order := range [][]authority.Push{
+		{drainRequest(1), registered},
+		{registered, drainRequest(1)},
+		append(slices.Repeat([]authority.Push{registered}, pushQueue), drainRequest(1)), // one more than Pushes holds
+	} {
+		for _, p := range order {
+			c.queue(p)
+		}
+		if drain, reg := pushed(c, epoch); !drain || !reg {
+			t.Errorf("after %v: drain %t, registered %t, want both", order, drain, reg)
+		}
+	}
+	c.queue(authority.Push{V: 2, Push: authority.PushRegistered, Epoch: "another"})
+	if drain, reg := pushed(c, epoch); drain || reg {
+		t.Errorf("after another epoch's Registered: drain %t, registered %t, want neither", drain, reg)
+	}
 }
 
 func TestRegisterStopsOnDrain(t *testing.T) {
