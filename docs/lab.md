@@ -790,8 +790,9 @@ to follow this guide changes no row of that table.
 The three attempts of a series have the same series number, and each writes into a new directory.
 The commands below are for attempt 1. For attempt 2, give `go test` and the G3 runner `-attempt=2`,
 change `-attempt 1` to `-attempt 2` in `$F` for `g2path.sh`, and set `M04_ATTEMPT=2` for
-`m04lab.sh`. Attempt 3 takes 3 in the same places. No script combines the three verdicts:
-[docs/acceptance.md](acceptance.md) has the rule, and says which runs may be made again.
+`m04lab.sh`. Attempt 3 takes 3 in the same places. [docs/acceptance.md](acceptance.md) has the rule
+that makes one verdict of the three, and says which runs may be made again. For the core cases of
+the G3 runner, its `audit-series` applies that rule. No script does for the others.
 
 ### M01, M20 and M04
 
