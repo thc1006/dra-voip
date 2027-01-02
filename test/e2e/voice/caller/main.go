@@ -319,21 +319,21 @@ func (r *report) interruptions() [][]sent {
 
 // secondReply counts the packets of the reply to the first interruption, one
 // that came twice once. Its marker comes after the three loud packets that
-// interrupt the gateway and before the next interruption. All replies have one
-// SSRC, and the timestamps of each have no gap.
+// interrupt the gateway and before the next interruption, and is newer than the
+// first packet. All replies have one SSRC, and the timestamps of each have no
+// gap.
 func (r *report) secondReply() int {
 	loud := r.interruptions()
-	first := slices.IndexFunc(r.Got, func(g got) bool { return g.Marker })
-	if first < 0 || len(loud) == 0 || len(loud[0]) < 3 {
+	if len(r.Got) == 0 || len(loud) == 0 || len(loud[0]) < 3 {
 		return 0
 	}
-	opening, start := r.Got[first], got{}
+	first, start := r.Got[0], got{}
 	seen := map[uint16]bool{}
-	for _, g := range r.Got[first+1:] {
+	for _, g := range r.Got[1:] {
 		if len(loud) > 1 && g.At >= loud[1][0].At {
 			break
 		}
-		if g.SSRC != opening.SSRC || g.At < loud[0][2].At || g.Marker && g.Seq == opening.Seq {
+		if g.SSRC != first.SSRC || g.At < loud[0][2].At || int16(g.Seq-first.Seq) <= 0 {
 			continue
 		}
 		if g.Marker && len(seen) == 0 {
@@ -389,16 +389,12 @@ func (c *caller) judge() error {
 }
 
 // sound returns when each packet of the replies came, one that came twice
-// only once. All replies have the SSRC of the first.
+// only once. All replies have the SSRC of the first packet.
 func (r *report) sound() []int64 {
-	first := slices.IndexFunc(r.Got, func(g got) bool { return g.Marker })
-	if first < 0 {
-		return nil
-	}
 	var at []int64
 	seen := map[uint32]bool{}
 	for _, g := range r.Got {
-		if g.SSRC == r.Got[first].SSRC && !seen[g.TS] {
+		if g.SSRC == r.Got[0].SSRC && !seen[g.TS] {
 			seen[g.TS] = true
 			at = append(at, g.At)
 		}
