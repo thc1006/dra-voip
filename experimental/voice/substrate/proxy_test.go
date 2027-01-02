@@ -23,6 +23,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"syscall"
@@ -31,7 +32,8 @@ import (
 )
 
 // serveProxy is kubectl-ate proxy. Its server answers with its process ID,
-// and ends the process for a request of /quit.
+// ends the process for a request of /quit, and first starts a program that
+// keeps stderr open for one of /hold.
 func serveProxy() {
 	if !slices.Equal(os.Args[2:], []string{"actor", "demo-a", "0:8080", "-a", "demo", "--address", "127.0.0.1"}) {
 		os.Exit(3)
@@ -48,6 +50,13 @@ func serveProxy() {
 	srv := http.Server{ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/quit" {
 			os.Exit(6)
+		}
+		if r.URL.Path == "/hold" {
+			cmd := exec.Command("sleep", "3")
+			cmd.Stderr = os.Stderr
+			if err := cmd.Start(); err != nil {
+				os.Exit(8)
+			}
 		}
 		_, _ = fmt.Fprint(w, os.Getpid())
 	})}
@@ -122,14 +131,13 @@ func TestProxyEnds(t *testing.T) {
 	}
 }
 
-// TestProxyKilled kills kubectl-ate after it answered. Proxy can miss one that
-// dies just before it looks, so there are a few tries.
+// TestProxyKilled kills kubectl-ate after it answered.
 func TestProxyKilled(t *testing.T) {
 	current := actorJSON(Running, 2)
 	c, a := proxied(t, &current)
-	for range 10 {
-		if err := c.Proxy(t.Context(), a, func(url string) error {
-			resp, err := http.Get(url)
+	for _, path := range []string{"/", "/hold"} {
+		err := c.Proxy(t.Context(), a, func(url string) error {
+			resp, err := http.Get(url + path)
 			if err != nil {
 				return err
 			}
@@ -148,14 +156,11 @@ func TestProxyKilled(t *testing.T) {
 				time.Sleep(time.Millisecond)
 			}
 			return nil
-		}); err != nil {
-			if !strings.Contains(err.Error(), "ended during the request") {
-				t.Error(err)
-			}
-			return
+		})
+		if err == nil || !strings.Contains(err.Error(), "ended during the request") {
+			t.Errorf("%s: Proxy() = %v after kubectl-ate was killed, want an error that says so", path, err)
 		}
 	}
-	t.Error("Proxy() = nil each time after kubectl-ate was killed")
 }
 
 func TestProxyNotReady(t *testing.T) {
