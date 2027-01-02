@@ -166,6 +166,20 @@ func TestDTLSJudgment(t *testing.T) {
 		{"RTP of ua-b in the clear", func(_ *testing.T, s *srtpRun, l g0a.Legs) {
 			inClear(s, l.Callee, l.RelayForCallee, 0)
 		}, "fail", []string{"1 RTP packets from 10.77.0.22", "not under the key of ua-b"}},
+		{"the relay reuses an SRTP index to the callee", func(t *testing.T, s *srtpRun, l g0a.Legs) {
+			s.relay = append(s.relay, s.pktOf(t, l.RelayForCallee, l.Callee, 1, 0xfe))
+		}, "fail", []string{"1 RTP packets from 10.77.0.11", "reuse an SRTP index"}},
+		{"a copy of a packet of the relay", func(t *testing.T, s *srtpRun, l g0a.Legs) {
+			s.relay = append(s.relay, s.pkt(t, l.RelayForCallee, l.Callee, 1))
+		}, "holds", nil},
+		{"the relay sends ua-b a packet as ua-a sent it", func(t *testing.T, s *srtpRun, l g0a.Legs) {
+			u := s.pkt(t, l.Caller, l.RelayForCaller, 1)
+			u.Src, u.Dst = l.RelayForCallee, l.Callee
+			s.relay = append(s.relay, u)
+		}, "fail", []string{"1 RTP packets from 10.77.0.11", "not under the key of ua-b"}},
+		{"ua-b reuses an SRTP index", func(t *testing.T, s *srtpRun, l g0a.Legs) {
+			s.relay = append(s.relay, s.pktOf(t, l.Callee, l.RelayForCallee, 1, 0xfe))
+		}, "holds", nil},
 		{"RTCP in the clear", func(_ *testing.T, s *srtpRun, l g0a.Legs) {
 			inClear(s, rtcpOf(l.RelayForCallee), rtcpOf(l.Callee), 200)
 		}, "fail", []string{"1 RTCP packets from 10.77.0.1", "not under the key of ua-b"}},

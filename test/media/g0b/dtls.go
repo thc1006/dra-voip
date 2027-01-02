@@ -71,6 +71,18 @@ func (s *srtpCheck) dtls() {
 	udps, whole := s.tap(relay.Name)
 	// RFC 7983: a first byte of 128 to 191 is RTP or RTCP, not DTLS.
 	udps = slices.DeleteFunc(udps, func(u capture.UDP) bool { return len(u.Payload) == 0 || u.Payload[0]>>6 != 2 })
+	// A copy of a packet is not judged again.
+	type packet struct {
+		src, dst netip.AddrPort
+		payload  string
+	}
+	seen := map[packet]bool{}
+	udps = slices.DeleteFunc(udps, func(u capture.UDP) bool {
+		p := packet{u.Src, u.Dst, string(u.Payload)}
+		had := seen[p]
+		seen[p] = true
+		return had
+	})
 	ends, _ := judge.JudgeSDP(judge.Direction{}, legs.SDPs, relay)
 	for _, l := range []struct {
 		ua        string
@@ -138,6 +150,10 @@ func (s *srtpCheck) channel(udps []capture.UDP, ua string, log []byte, name stri
 		got := s.leg(udps, keys, d[0], d[1])
 		if got.badTag > 0 {
 			s.fail("%d %s packets from %v to %v are not under the key of %s", got.badTag, name, d[0], d[1], ua)
+		}
+		// The relay must not send another packet under a used SRTP index.
+		if d[0] == relay && got.replays > 0 {
+			s.fail("%d %s packets from %v to %v reuse an SRTP index", got.replays, name, d[0], d[1])
 		}
 		if both && got.good == 0 {
 			s.fail("no SRTP from %v to %v", d[0], d[1])
