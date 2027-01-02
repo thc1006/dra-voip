@@ -331,6 +331,16 @@ func TestFailedPreparePublishesTaint(t *testing.T) {
 	}
 }
 
+// Before the first publication no taint is published on its own.
+func TestTaintBeforeFirstPublication(t *testing.T) {
+	tn, _ := startTwo(t)
+	taints := taintsPlugin{"none": "published"}
+	pb, _ := publisher(t, tn, taints)
+	if err := pb.taint(t.Context(), tn.Node); err != nil || taints["none"] == "" {
+		t.Errorf("taint: %v, published %v; want nothing published", err, taints)
+	}
+}
+
 // A Prepare that cannot check state.db against the record, or finds the
 // record to initialize after a transfer, publishes nothing and is retried.
 func TestPrepareUncheckedPublishesNothing(t *testing.T) {

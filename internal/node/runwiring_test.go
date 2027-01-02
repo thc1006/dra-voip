@@ -137,6 +137,23 @@ func TestRunQuarantinesSharedClaimAtStart(t *testing.T) {
 	}
 }
 
+// A running node publishes the taint of an Unprepare before its next round.
+func TestRunPublishesUnprepareAtOnce(t *testing.T) {
+	setVar(t, &period, time.Hour)
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	r := startRun(t, tn)
+	r.devices(t, 1)
+	tn.mustPrepare(t)
+	if err := tn.unprepare(t, testUID); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.waitTaint(t, "Cleaning"); got != "Cleaning" {
+		t.Errorf("after Unprepare: block shows %s, want Cleaning", got)
+	}
+}
+
 // Every record of state.db whose last owner is another machine is found.
 func TestOwnedElsewhereFindsEach(t *testing.T) {
 	tn := newTestNode(t)
