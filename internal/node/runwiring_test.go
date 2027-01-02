@@ -107,6 +107,36 @@ func TestRunQuarantinesSharedClaimOfLastNamespace(t *testing.T) {
 	}
 }
 
+// A claim that gained a second consumer while the node was down quarantines
+// its block at the start, not a period later.
+func TestRunQuarantinesSharedClaimAtStart(t *testing.T) {
+	setVar(t, &period, time.Hour)
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	r := startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	tn.mustPrepare(t)
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	c := testClaim(testUID)
+	c.Name = "relay-1-endpoint"
+	c.Status.ReservedFor = append(c.Status.ReservedFor, second)
+	r = startRunIn(t, tn, dir, func(cfg *Config) {
+		if _, err := cfg.Kube.ResourceV1().ResourceClaims(c.Namespace).Create(t.Context(), c, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	r.devices(t, 1)
+	for deadline := time.Now().Add(publishWait); tn.block(t).State != "Quarantined"; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("claim with a second consumer: block %s, want Quarantined", tn.block(t).State)
+		}
+	}
+}
+
 // Every record of state.db whose last owner is another machine is found.
 func TestOwnedElsewhereFindsEach(t *testing.T) {
 	tn := newTestNode(t)
