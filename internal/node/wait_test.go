@@ -19,15 +19,23 @@ limitations under the License.
 package node
 
 import (
+	"context"
+	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
-// A Cooling that had ended when the last round began, or that no time ends,
-// is no reason for a round.
+// A quiet window ends once both clocks say so, and a wait that had ended
+// when the last round began, or that no time ends, is no reason for a round.
 func TestNextWait(t *testing.T) {
 	const s = int64(time.Second)
 	const earlier = "0f1e2d3c-4b5a-4968-8776-655443322110"
@@ -37,6 +45,10 @@ func TestNextWait(t *testing.T) {
 		want time.Duration // 0 for no wait
 	}{
 		{"Serving", state.BlockRecord{State: "Serving", StateBootID: testUID, StateBoottime: 80 * s}, 0},
+		{"no quiet window yet", state.BlockRecord{State: "Cleaning", StateBootID: testUID, StateBoottime: 95 * s}, 0},
+		{"quiet window", state.BlockRecord{State: "Cleaning", StateBootID: testUID, QuietBootID: testUID, QuietBoottime: 93 * s, QuietFloor: 50 * s}, 3 * time.Second},
+		{"quiet window past a suspend", state.BlockRecord{State: "Cleaning", StateBootID: testUID, QuietBootID: testUID, QuietBoottime: 20 * s, QuietFloor: 64 * s}, 4 * time.Second},
+		{"quiet window of an earlier boot", state.BlockRecord{State: "Cleaning", StateBootID: testUID, QuietBootID: earlier, QuietBoottime: 93 * s}, 0},
 		{"Cooling", state.BlockRecord{State: "Cooling", StateBootID: testUID, StateBoottime: 72 * s}, 2 * time.Second},
 		{"Cooling of an earlier boot", state.BlockRecord{State: "Cooling", StateBootID: earlier, StateBoottime: 72 * s}, 0},
 		{"Cooling with a holder", state.BlockRecord{State: "Cooling", StateBootID: testUID, StateBoottime: 72 * s, ClaimUID: testUID}, 0},
@@ -44,7 +56,7 @@ func TestNextWait(t *testing.T) {
 		{"Cooling that ended before it", state.BlockRecord{State: "Cooling", StateBootID: testUID, StateBoottime: 69 * s}, 0},
 	} {
 		tn := newTestNode(t)
-		tn.Boottime = func() int64 { return 100 * s }
+		tn.Boottime, tn.Monotonic = func() int64 { return 100 * s }, func() int64 { return 60 * s }
 		if err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
 			return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
 				c.b.Def = b.Def
@@ -54,7 +66,7 @@ func TestNextWait(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if got, ok := tn.nextWait(99 * s); got != c.want || ok != (c.want != 0) {
+		if got, ok := tn.nextWait(99*s, 59*s); got != c.want || ok != (c.want != 0) {
 			t.Errorf("%s: %v, %t; want %v", c.name, got, ok, c.want)
 		}
 	}
@@ -65,7 +77,7 @@ func TestNextWaitOfTwo(t *testing.T) {
 	const s = int64(time.Second)
 	for _, left := range [][2]int64{{2, 4}, {4, 2}} {
 		tn := newTestNode(t)
-		tn.Boottime = func() int64 { return 100 * s }
+		tn.Boottime, tn.Monotonic = func() int64 { return 100 * s }, func() int64 { return 60 * s }
 		other := addBlockOf(t, tn, endpoint.BuildAuthority, 9)
 		if err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
 			for i, name := range []string{testBlock, other} {
@@ -80,8 +92,93 @@ func TestNextWaitOfTwo(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if got, ok := tn.nextWait(99 * s); got != 2*time.Second || !ok {
+		if got, ok := tn.nextWait(99*s, 59*s); got != 2*time.Second || !ok {
 			t.Errorf("blocks with %v s left: %v, %t; want 2s", left, got, ok)
 		}
+	}
+}
+
+// cleaningEpoch is a confirmed epoch of testBlock, registered in Kamailio,
+// whose relay just ended after its drain and whose claim was unprepared.
+func (tn *testNode) cleaningEpoch(t *testing.T) ids.EpochID {
+	t.Helper()
+	epoch := ids.EpochID{3}
+	name := v1alpha1.RelayEpochName(tn.NodeName, testBlock, epoch.String(), false)
+	if err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		if err := tx.AddEpoch(testRecord, epoch, state.Epoch{Block: testBlock, ClaimUID: testUID, BootID: tn.BootID,
+			Confirmed: true, RelayEpoch: name, End: "PlannedEnd", RegisteredToken: "t1"}); err != nil {
+			return err
+		}
+		return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
+			b.State, b.StateBootID, b.StateBoottime, b.Epoch = "Cleaning", tn.BootID, tn.Boottime(), epoch
+			return nil
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tn.res.objs = map[string]*v1alpha1.RelayEpoch{name: {ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.RelayEpochSpec{Epoch: epoch.String()}}}
+	return epoch
+}
+
+// The rounds start at any time in the quiet window. The block is Cooling
+// when that ends and Available 30 s later, never sooner; a packet seen only
+// then, or an offer that still fails, is judged as in any other round.
+func TestWaitRounds(t *testing.T) {
+	const ms = time.Millisecond
+	for _, c := range []struct {
+		name   string
+		offset time.Duration // of the first round's period in the window
+		packet bool          // on the media ports from the end of Cooling on
+		down   bool          // the API server is gone from then on
+		want   string
+		ended  time.Duration // after the quiet window began
+		rounds int
+	}{
+		{"offered", 2300 * ms, false, false, "Available", 40 * time.Second, 9},
+		{"a tick just before each end", 4900 * ms, false, false, "Available", 40900 * ms, 9},
+		{"a packet", 2300 * ms, true, false, "Quarantined", 40 * time.Second, 9},
+		{"no API server", 2300 * ms, false, true, "Cooling", 0, 14},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				tn := newTestNode(t)
+				begin := time.Now()
+				tn.Boottime = func() int64 { return 42 + int64(time.Since(begin)) }
+				tn.Monotonic = tn.Boottime
+				tn.answer(t, tn.cleaningEpoch(t), 0)
+				time.Sleep(c.offset)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				var cooled, ended time.Duration
+				var boot int64
+				rounds := 0
+				_ = tn.Reconcile.Periodic(ctx, reconcile.Period, func(ctx context.Context) error {
+					boot = tn.Boottime()
+					rounds++
+					now := time.Since(begin)
+					over := cooled != 0 && now >= cooled+CoolingTime
+					if over && c.packet {
+						tn.Media = media(1)
+					}
+					if over && c.down {
+						tn.api.getErrs = 100
+					}
+					err := errors.Join(tn.Clean(ctx), tn.SyncEpochStatus(ctx), tn.FinishCooling(ctx))
+					switch state := tn.block(t).State; {
+					case state == "Cooling" && cooled == 0:
+						cooled = now
+					case state == "Available" || state == "Quarantined":
+						ended = now
+						cancel()
+					case now >= time.Minute:
+						cancel()
+					}
+					return err
+				}, func() (time.Duration, bool) { return tn.nextWait(boot, boot) })
+				if got := tn.block(t).State; got != c.want || cooled < QuietWindow || ended != c.ended || c.ended != 0 && ended-cooled < CoolingTime || rounds != c.rounds {
+					t.Errorf("Cooling after %v, %s after %v, %d rounds; want %s after %v, %d rounds", cooled, got, ended, rounds, c.want, c.ended, c.rounds)
+				}
+			})
+		})
 	}
 }
