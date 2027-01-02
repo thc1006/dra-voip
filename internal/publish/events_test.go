@@ -93,13 +93,14 @@ func TestNodeEventsResend(t *testing.T) {
 	})
 }
 
-// Resend leaves out an Event dropped since it began.
+// Resend leaves out an Event dropped since it began, and the next Send
+// creates one, also when the create of the dropped one was under way.
 func TestNodeEventsResendDropped(t *testing.T) {
 	client := fake.NewClientset()
 	e := NewNodeEvents(client.CoreV1(), node)
-	blocks, down := []string{"ep-a", "ep-b"}, true
+	blocks, down, resending := []string{"ep-a", "ep-b"}, true, false
 	client.PrependReactor("create", "events", func(k8stesting.Action) (bool, runtime.Object, error) {
-		if !down {
+		if resending {
 			for _, block := range blocks {
 				e.Drop("BlockNotPublished", block)
 			}
@@ -109,10 +110,17 @@ func TestNodeEventsResendDropped(t *testing.T) {
 	for _, block := range blocks {
 		e.Send(t.Context(), corev1.EventTypeWarning, "BlockNotPublished", block, block+" collides")
 	}
-	down = false
+	down, resending = false, true
 	e.Resend(t.Context())
+	resending = false
 	if got := nodeReasons(t, client); len(got) != 1 {
 		t.Errorf("Events %q, want the first alone", got)
+	}
+	for _, block := range blocks {
+		e.Send(t.Context(), corev1.EventTypeWarning, "BlockNotPublished", block, block+" collides again")
+	}
+	if got := nodeReasons(t, client); len(got) != 3 {
+		t.Errorf("Events %q, want one more for each block", got)
 	}
 }
 
