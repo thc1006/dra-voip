@@ -19,6 +19,7 @@ limitations under the License.
 package node
 
 import (
+	"encoding/binary"
 	"errors"
 	"os"
 	"testing"
@@ -152,6 +153,37 @@ func TestStepsStopAtDamagedValue(t *testing.T) {
 			if err := c.run(t, tn, epoch); err == nil || stops != 1 {
 				t.Errorf("%s with damage in %s: %v, %d stops; want an error and 1", c.name, bucket, err, stops)
 			}
+		}
+	}
+}
+
+// A start that cannot read a block or an epoch of an archived record fails
+// and stops the ledger.
+func TestRewatchStopsAtDamagedArchive(t *testing.T) {
+	for _, bucket := range []string{"blocks", "epochs"} {
+		tn := newServedNode(t)
+		alive := true
+		epoch := tn.started(t, &alive)
+		tn.dumps = nil
+		tn.transferHere()
+		if err := tn.reconcileRound(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		key := []byte(testBlock)
+		if bucket == "epochs" {
+			key = epoch[:]
+		}
+		err := tn.Ledger.DB.Update(func(tx *bolt.Tx) error {
+			b := tx.Bucket([]byte("archive")).Bucket(binary.BigEndian.AppendUint64(nil, 1)).Bucket([]byte(testRecord))
+			return b.Bucket([]byte(bucket)).Put(key, []byte("damaged"))
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stops := 0
+		tn.Ledger.Stop = func(error) { stops++ }
+		if err := tn.rewatch(t.Context()); err == nil || stops != 1 {
+			t.Errorf("damage in %s: %v, %d stops; want an error and 1", bucket, err, stops)
 		}
 	}
 }

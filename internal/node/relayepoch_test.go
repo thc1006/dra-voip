@@ -49,6 +49,7 @@ type fakeRelayEpochs struct {
 	onCreate  func() error
 	onGet     func()
 	onDelete  func()
+	getErr    error // of the next Get
 	listErr   error
 	deleteErr error
 	lists     int
@@ -80,6 +81,10 @@ func (f *fakeRelayEpochs) Get(_ context.Context, name string) (*v1alpha1.RelayEp
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.getErr; err != nil {
+		f.getErr = nil
+		return nil, err
+	}
 	if re := f.objs[name]; re != nil {
 		return re.DeepCopy(), nil
 	}
