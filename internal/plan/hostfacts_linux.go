@@ -357,12 +357,11 @@ func enforceDefault(root, config string, start time.Time) (string, error) {
 		if err != nil {
 			return err
 		}
-		// The change time, as a renamed file keeps its modification time.
-		var st unix.Stat_t
-		if err := unix.Stat(path, &st); err != nil {
-			return &os.PathError{Op: "stat", Path: path, Err: err}
+		changed, err := lastChange(root, name)
+		if err != nil {
+			return err
 		}
-		if time.Unix(st.Ctim.Unix()).After(start) {
+		if changed.After(start) {
 			return fmt.Errorf("%s changed after kube-apiserver started: restart kube-apiserver", path)
 		}
 		return yaml.Unmarshal(b, into)
@@ -389,6 +388,27 @@ func enforceDefault(root, config string, start time.Time) (string, error) {
 		}
 	}
 	return "privileged", nil
+}
+
+// lastChange returns the latest change time of the file name under root and
+// of the links in name. A renamed file keeps its modification time.
+func lastChange(root, name string) (time.Time, error) {
+	path := filepath.Join(root, name)
+	var st unix.Stat_t
+	if err := unix.Stat(path, &st); err != nil {
+		return time.Time{}, &os.PathError{Op: "stat", Path: path, Err: err}
+	}
+	last := time.Unix(st.Ctim.Unix())
+	for p := filepath.Join("/", name); p != "/"; p = filepath.Dir(p) {
+		path := filepath.Join(root, p)
+		if err := unix.Lstat(path, &st); err != nil {
+			return time.Time{}, &os.PathError{Op: "lstat", Path: path, Err: err}
+		}
+		if c := time.Unix(st.Ctim.Unix()); st.Mode&unix.S_IFMT == unix.S_IFLNK && c.After(last) {
+			last = c
+		}
+	}
+	return last, nil
 }
 
 // ourSpecs returns the CDI spec files of our kind in dirs other than ours.

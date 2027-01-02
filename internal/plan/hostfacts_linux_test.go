@@ -19,6 +19,7 @@ package plan
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"os"
@@ -363,23 +364,31 @@ func TestPodSecurityDefaultRefused(t *testing.T) {
 	}
 }
 
-// A file counts as changed once it was renamed, and the plugin's own file
-// counts as the configuration does.
+// A file counts as changed once it was renamed. The plugin's own file and
+// each link in a path count as the configuration does, a directory does not.
 func TestEnforceDefaultChanged(t *testing.T) {
-	for _, changed := range []string{"ac.yaml", "ps.yaml"} {
+	for _, c := range []struct{ config, renamed, want string }{
+		{"/conf/ac.yaml", "conf/ac.yaml", "ac.yaml changed after"},
+		{"/conf/ac.yaml", "conf/ps.yaml", "ps.yaml changed after"},
+		{"/link.yaml", "link.yaml", "link.yaml changed after"},
+		{"/link.yaml", "conf/ac.yaml", "link.yaml changed after"},
+		{"/dir/ac.yaml", "dir", "dir/ac.yaml changed after"},
+		{"/conf/ac.yaml", "conf", "<nil>"},
+	} {
 		root := t.TempDir()
-		ac, ps := filepath.Join(root, "ac.yaml"), filepath.Join(root, "ps.yaml")
-		if err := errors.Join(os.WriteFile(ps, []byte("defaults: {enforce: baseline}\n"), 0o600),
-			os.WriteFile(ac, []byte("plugins:\n- name: PodSecurity\n  path: ps.yaml\n"), 0o600)); err != nil {
+		conf, dir := filepath.Join(root, "conf"), filepath.Join(root, "dir")
+		if err := errors.Join(os.Mkdir(conf, 0o700), os.WriteFile(filepath.Join(conf, "ps.yaml"), []byte("defaults: {enforce: baseline}\n"), 0o600),
+			os.WriteFile(filepath.Join(conf, "ac.yaml"), []byte("plugins:\n- name: PodSecurity\n  path: /conf/ps.yaml\n"), 0o600),
+			os.Symlink("conf/ac.yaml", filepath.Join(root, "link.yaml")), os.Symlink("conf", dir)); err != nil {
 			t.Fatal(err)
 		}
-		start := changeTime(t, ac)
-		if got, err := enforceDefault(root, "/ac.yaml", start); got != "baseline" || err != nil {
-			t.Errorf("%s: %q, %v before the change, want baseline", changed, got, err)
+		start := changeTime(t, dir)
+		if got, err := enforceDefault(root, c.config, start); got != "baseline" || err != nil {
+			t.Errorf("%s: %q, %v before the change, want baseline", c.config, got, err)
 		}
-		renameAfter(t, filepath.Join(root, changed), start)
-		if got, err := enforceDefault(root, "/ac.yaml", start); err == nil || !strings.Contains(err.Error(), changed+" changed after") {
-			t.Errorf("%s: %q, %v, want an error that it changed", changed, got, err)
+		renameAfter(t, filepath.Join(root, c.renamed), start)
+		if got, err := enforceDefault(root, c.config, start); !strings.Contains(fmt.Sprint(err), c.want) {
+			t.Errorf("%s, %s renamed: %q, %v, want %s", c.config, c.renamed, got, err, c.want)
 		}
 	}
 }
