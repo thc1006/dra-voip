@@ -78,15 +78,17 @@ func verdict(cs []Collision) string {
 	return "reject"
 }
 
-func TestParseEnrollReport(t *testing.T) {
+func TestParseReport(t *testing.T) {
 	const uuid = "6f1c2a4e-9b3d-4e8a-a1f0-2c5d7e9b0a13"
-	r, u, i, ok := ParseEnrollReport(EnrollReport("lab.10.77.0.11", uuid, 3))
-	if !ok || r != "lab.10.77.0.11" || u != uuid || i != 3 {
-		t.Errorf("ParseEnrollReport = %q, %q, %d, %t; want lab.10.77.0.11, %s, 3, true", r, u, i, ok, uuid)
-	}
-	for _, msg := range []string{ReenrollReport("lab.10.77.0.11", uuid, 3), EnrollReport("lab.10.77.0.11", uuid, 3) + " now", ""} {
-		if _, _, _, ok := ParseEnrollReport(msg); ok {
-			t.Errorf("ParseEnrollReport(%q) is ok, want not", msg)
+	for _, msg := range []string{EnrollReport("lab.10.77.0.11", uuid, 3), ReenrollReport("lab.10.77.0.11", uuid, 3)} {
+		r, u, i, ok := ParseReport(msg)
+		if !ok || r != "lab.10.77.0.11" || u != uuid || i != 3 {
+			t.Errorf("ParseReport(%q) = %q, %q, %d, %t; want lab.10.77.0.11, %s, 3, true", msg, r, u, i, ok, uuid)
+		}
+		for _, other := range []string{msg + " now", msg[1:], ""} {
+			if _, _, _, ok := ParseReport(other); ok {
+				t.Errorf("ParseReport(%q) is ok, want not", other)
+			}
 		}
 	}
 }

@@ -19,15 +19,15 @@ The steps use `kubectl`, `jq`, [dra-voip-plan](../cmd/dra-voip-plan) and
 dra-voip-plan reaches the cluster with
 `-kubeconfig FILE`, or else `$KUBECONFIG` or `~/.kube/config`, and its writes need an
 identity in the chart's `adminGroup`. `transfer` also lists Pods and ResourceClaims in
-every namespace, and RelayEpochs. `enroll` and `reenroll` list the nodes' Events in
-namespace `default`. An `adminGroup` that is not cluster-admin gets these, and what the
-`dra.voip` steps of this guide need, from the chart's ClusterRole `dra-voip-admin` and,
-for the Events, its Role `dra-voip-admin` in `default`. The chart binds neither: bind the
-ClusterRole to `adminGroup` with a ClusterRoleBinding, and the Role with a RoleBinding in
-`default`. The ClusterRole grants no watch. It reads RelayEpochs, BlockQuarantines and
-Relays only as lists, and HolderReleases only by name, and it does not delete a
-RelayEpoch, a BlockQuarantine or a Relay. Earlier charts granted these; cluster-admin, or
-a role that the cluster's owner adds, still does.
+every namespace, and RelayEpochs. `enroll`, `reenroll` and `transfer` list the nodes'
+Events in namespace `default`. An `adminGroup` that is not cluster-admin gets these, and
+what the `dra.voip` steps of this guide need, from the chart's ClusterRole
+`dra-voip-admin` and, for the Events, its Role `dra-voip-admin` in `default`. The chart
+binds neither: bind the ClusterRole to `adminGroup` with a ClusterRoleBinding, and the
+Role with a RoleBinding in `default`. The ClusterRole grants no watch. It reads
+RelayEpochs, BlockQuarantines and Relays only as lists, and HolderReleases only by name,
+and it does not delete a RelayEpoch, a BlockQuarantine or a Relay. Earlier charts granted
+these; cluster-admin, or a role that the cluster's owner adds, still does.
 `<node>`, `<record>` and `<block>` stand for a node, an EndpointOwnership and a block's
 device name; the chart's namespace is `dra-voip-system` here.
 
@@ -956,6 +956,7 @@ The transfer refuses with a message that names the fix:
 | `node <node> owns 2 records; one is supported` | Transfer to a machine that owns no record. |
 | `machine UUID <UUID> is not node <node>'s systemUUID ...` | Use the UUID of step 3. |
 | `a transfer to another machine needs the reference of the old machine's fencing` | Give `-fencing-ref`. |
+| `a node reported "record <record> ... incarnation <n>"; settle that first` | Run the `enroll` or `reenroll` that it names, as step 1 of [After a restore](#after-a-restore-of-the-api-servers-data) says, then the transfer, from the machine in the message. If that machine is fenced and its Node is gone, or now belongs to another machine, delete its `ReenrollNeeded` Event in namespace `default` instead, as cluster-admin. When `<n>` is the incarnation of the last owner, fence the machine that must not serve the address, then delete the Event. |
 | `<record> got <n> more conflicts while it was being written; ...` | Look at `status.conflicts` of the record, then run the transfer again. |
 | `<record> was transferred to node <node> with this fencing reference, and has <n> conflicts since; ...` | Look at the conflicts, then run `dra-voip-plan ack-conflicts -record <record>`, or transfer again with a new `-fencing-ref`. |
 
@@ -1486,6 +1487,20 @@ to the same machine.*
    If the record's last owner is another machine, that machine must be fenced: add
    `-fencing-ref` with the reference of its fencing, the one given to the transfer that
    replaced it. *Not yet run from this guide.*
+
+   `a node reported "record <record> ... incarnation <n>"; settle that first` means that the
+   machine in the message had the record later, or at the same incarnation. Enroll or reenroll
+   the record there, with the values of the message. If that machine is fenced and its Node is
+   gone, or now belongs to another machine, delete its `ReenrollNeeded` Event in namespace
+   `default` instead, as cluster-admin. Of two machines at the same incarnation, fence the one
+   that must not serve the address, and delete its Event. *Not yet run from this guide.*
+
+   Run again with the same values, `reenroll` writes nothing. When the record got conflicts
+   since, it fails with `<record> was reenrolled on node <node> at incarnation <n>, and has
+   <m> conflicts since`: look at `status.conflicts` of the record. For an `OlderOwner`
+   conflict, reenroll the record with the values that the node of the conflict reports.
+   Otherwise, run `dra-voip-plan ack-conflicts -record <record>`. *Not yet run from this
+   guide.*
 
 2. Repeat each retirement since the snapshot of a block that the record lists, as in
    [Retiring a block](#retiring-a-block). Then repeat each `release-range` since the snapshot,

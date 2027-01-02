@@ -93,14 +93,16 @@ func OneRecord(node string, records int) error {
 // record is not on the API server.
 const ReenrollReason = "ReenrollNeeded"
 
+const (
+	reenrollReport = "record %s has an older owner than this node: reenroll it with machine UUID %s and incarnation %d"
+	enrollReport   = "record %s is not on the API server: enroll it again with machine UUID %s and incarnation %d"
+)
+
 // ReenrollReport is the message of that Event: the machine UUID and
 // incarnation that a reenroll of record appends.
 func ReenrollReport(record, machineUUID string, incarnation int64) string {
-	return fmt.Sprintf("record %s has an older owner than this node: reenroll it with machine UUID %s and incarnation %d",
-		record, machineUUID, incarnation)
+	return fmt.Sprintf(reenrollReport, record, machineUUID, incarnation)
 }
-
-const enrollReport = "record %s is not on the API server: enroll it again with machine UUID %s and incarnation %d"
 
 // EnrollReport is the message of that Event while record is not on the
 // API server: the machine UUID and incarnation to enroll it with again.
@@ -108,10 +110,16 @@ func EnrollReport(record, machineUUID string, incarnation int64) string {
 	return fmt.Sprintf(enrollReport, record, machineUUID, incarnation)
 }
 
-// ParseEnrollReport returns the values of msg if it is an EnrollReport.
-func ParseEnrollReport(msg string) (record, machineUUID string, incarnation int64, ok bool) {
-	_, err := fmt.Sscanf(msg, enrollReport, &record, &machineUUID, &incarnation)
-	return record, machineUUID, incarnation, err == nil && EnrollReport(record, machineUUID, incarnation) == msg
+// ParseReport returns the values of msg if it is a ReenrollReport or an
+// EnrollReport.
+func ParseReport(msg string) (record, machineUUID string, incarnation int64, ok bool) {
+	for _, form := range []string{reenrollReport, enrollReport} {
+		_, err := fmt.Sscanf(msg, form, &record, &machineUUID, &incarnation)
+		if err == nil && fmt.Sprintf(form, record, machineUUID, incarnation) == msg {
+			return record, machineUUID, incarnation, true
+		}
+	}
+	return "", "", 0, false
 }
 
 // Collision says that Field of the block Subject overlaps Other.

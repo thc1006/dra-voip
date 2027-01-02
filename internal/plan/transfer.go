@@ -44,8 +44,10 @@ type TransferOptions struct {
 // the claims the old node's relays held in the record's blocks, and
 // acknowledges the record's conflicts in the same write. It refuses while
 // a Pod uses one of those claims or a relay Pod of those blocks on the old
-// node is still in the API. Run again with the same fencing reference, it
-// appends nothing, and fails on conflicts that came since.
+// node is still in the API, or a node reports the record at a later
+// incarnation than its last owner's, or at the same one for another machine.
+// Run again with the same fencing reference, it appends nothing, and fails on
+// conflicts that came since.
 func Transfer(ctx context.Context, c Client, o TransferOptions) (Ack, error) {
 	if o.Statement == "" {
 		return Ack{}, errors.New("a transfer needs the statement that the old machine has no other copy")
@@ -90,6 +92,9 @@ func Transfer(ctx context.Context, c Client, o TransferOptions) (Ack, error) {
 			}
 			return a, nil
 		default:
+			if err := reportedLater(ctx, c, name, last.MachineUUID, last.Incarnation); err != nil {
+				return Ack{}, err
+			}
 			var blocks []string
 			for _, b := range r.Blocks {
 				blocks = append(blocks, b.Name)

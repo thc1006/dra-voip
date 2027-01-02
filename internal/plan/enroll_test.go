@@ -282,9 +282,9 @@ func TestEnrollNeedsStatement(t *testing.T) {
 	}
 }
 
-// While a node reports a record gone, an enroll without an incarnation
-// creates nothing, whichever node reports it, and names the incarnation.
-// Nor does it when the Events cannot be listed.
+// While a node reports a record, an enroll without an incarnation creates
+// nothing, whichever node reports it, and names the incarnation. Nor does it
+// when the Events cannot be listed.
 func TestEnrollReportedGone(t *testing.T) {
 	for _, tc := range []struct {
 		name, node, record string
@@ -565,15 +565,36 @@ func TestReenrollAgainAppendsNothing(t *testing.T) {
 			t.Errorf("lost %d: errors %v, %v, second ack %+v, %d updates, owners %+v", lost, err1, err2, a, c.updates, r.Owners)
 		}
 	}
-	// A conflict that came after the first run is acknowledged by itself.
-	c := newFake()
-	c.put(&Record{Name: eo, ConflictAck: 1, Conflicts: 4, Owners: []Owner{
-		{MachineUUID: uuidA, NodeName: "w1", Incarnation: 1, Reason: "enroll"},
-		{MachineUUID: uuidA, NodeName: "w1", Incarnation: 5, Reason: "reenroll"},
-	}})
-	a, err := Reenroll(t.Context(), c, reported(uuidA, "w1", 5))
-	if r := c.records[eo]; err != nil || a != (Ack{From: 1, To: 4}) || len(r.Owners) != 2 || r.ConflictAck != 4 {
-		t.Errorf("ack only: err %v, ack %+v, owners %+v, conflictAck %d", err, a, r.Owners, r.ConflictAck)
+}
+
+// Run again, a reenroll fails on what came since the first run, and does not
+// acknowledge it.
+func TestReenrollRerunAcksNothingNew(t *testing.T) {
+	later := endpoint.ReenrollReport(eo, uuidB, 7)
+	for name, tc := range map[string]struct {
+		since func(*fakeClient)
+		want  string
+	}{
+		"a conflict": {func(c *fakeClient) { c.records[eo].Conflicts++ }, "1 conflicts since"},
+		"a report":   {func(c *fakeClient) { c.reports["w2"] = []string{later} }, later},
+		"both": {func(c *fakeClient) {
+			c.records[eo].Conflicts++
+			c.reports["w2"] = []string{later}
+		}, later},
+	} {
+		c := newFake()
+		enrolled(c, 3)
+		o := reported(uuidA, "w1", 5)
+		c.report(o)
+		if _, err := Reenroll(t.Context(), c, o); err != nil {
+			t.Fatal(err)
+		}
+		tc.since(c)
+		_, err := Reenroll(t.Context(), c, o)
+		if r := c.records[eo]; err == nil || !strings.Contains(err.Error(), tc.want) || c.updates != 1 || r.ConflictAck != 3 {
+			t.Errorf("%s since: %v, %d updates, conflictAck %d; want an error with %q, 1 update, conflictAck 3",
+				name, err, c.updates, r.ConflictAck, tc.want)
+		}
 	}
 }
 
@@ -609,6 +630,69 @@ func TestReenrollRefusesFreshEnroll(t *testing.T) {
 	}
 }
 
+// While a node reports a record at a later incarnation than the one enroll
+// and reenroll give it, or transfer takes it from, or at the same one for
+// another machine, they write nothing and quote the report.
+func TestLaterReport(t *testing.T) {
+	const uuidC = "11111111-2222-4333-8444-555555555555"
+	o := reported(uuidA, "w1", 5)
+	for name, tc := range map[string]struct {
+		uuid string // of the write, or of the last owner of a transfer
+		inc  int64
+		run  func(*fakeClient) error
+	}{
+		"enroll": {uuidA, 5, func(c *fakeClient) error {
+			delete(c.records, eo)
+			again := opts(uuidA)
+			again.Incarnation = 5
+			return Enroll(t.Context(), c, again)
+		}},
+		"reenroll": {uuidA, 5, func(c *fakeClient) error {
+			_, err := Reenroll(t.Context(), c, o)
+			return err
+		}},
+		"transfer": {uuidB, 2, func(c *fakeClient) error {
+			_, err := Transfer(t.Context(), c, TransferOptions{Realm: "lab", LocalIP: "10.77.0.11", Node: "w1", MachineUUID: uuidA, FencingRef: "t-2", Statement: "no other copy"})
+			return err
+		}},
+	} {
+		for _, report := range []func(string, string, int64) string{endpoint.ReenrollReport, endpoint.EnrollReport} {
+			for _, r := range []struct {
+				record, uuid string
+				inc          int64
+				ok           bool
+			}{{eo, tc.uuid, tc.inc, true}, {eo, tc.uuid, tc.inc + 1, false}, {eo, uuidC, tc.inc - 1, true},
+				{eo, uuidC, tc.inc, false}, {eo, uuidC, tc.inc + 1, false}, {"lab.10.77.0.12", uuidC, tc.inc + 1, true}} {
+				c := newFake()
+				enrolled(c, 3)
+				if name != "transfer" {
+					c.reports = map[string][]string{"w1": {endpoint.ReenrollReport(eo, uuidA, 5), endpoint.EnrollReport(eo, uuidA, 5)}}
+				} else {
+					c.reports = map[string][]string{}
+				}
+				latest := report(r.record, r.uuid, r.inc)
+				c.reports["w0"] = []string{latest}
+				err := tc.run(c)
+				if (err == nil) != r.ok || (c.creates+c.updates == 1) != r.ok {
+					t.Errorf("%s, report %q: %v after %d writes; want ok %t", name, latest, err, c.creates+c.updates, r.ok)
+				}
+				if !r.ok && (err == nil || !strings.Contains(err.Error(), latest)) {
+					t.Errorf("%s: %v, want an error that quotes %q", name, err, latest)
+				}
+			}
+		}
+	}
+}
+
+// Of several reports, the one with the highest incarnation is quoted.
+func TestLatestReport(t *testing.T) {
+	c := newFake()
+	c.reports = map[string][]string{"w1": {endpoint.EnrollReport(eo, uuidB, 3), endpoint.EnrollReport(eo, uuidB, 4), endpoint.EnrollReport(eo, uuidB, 2)}}
+	if err := Enroll(t.Context(), c, opts(uuidA)); err == nil || !strings.Contains(err.Error(), "incarnation 4") {
+		t.Errorf("Enroll: %v, want an error with incarnation 4", err)
+	}
+}
+
 // enroll, reenroll and transfer return the error of a failed check or
 // write, and write no owner.
 func TestOwnerCallFails(t *testing.T) {
@@ -629,17 +713,17 @@ func TestOwnerCallFails(t *testing.T) {
 		"enroll":                     {enroll(first), []string{"SystemUUID", "List", "Reports", "Create"}},
 		"enroll with an incarnation": {enroll(again), []string{"Reports"}},
 		"reenroll": {func(f *fakeClient) error {
+			f.report(o)
 			_, err := Reenroll(t.Context(), f, o)
 			return err
 		}, []string{"SystemUUID", "List", "Get", "Reports", "Update"}},
 		"transfer": {func(f *fakeClient) error {
 			_, err := Transfer(t.Context(), f, toB(fencing))
 			return err
-		}, []string{"SystemUUID", "List", "Get", "Claims", "Update"}},
+		}, []string{"SystemUUID", "List", "Get", "Reports", "Claims", "Update"}},
 	} {
 		for _, m := range tc.methods {
 			f := transferCluster(t)
-			f.report(o)
 			f.down, f.downAt = m, 1
 			if err := tc.run(f); !errors.Is(err, errDown) || f.creates+f.updates != 0 {
 				t.Errorf("%s, %s fails: %v after %d writes; want %v and none", name, m, err, f.creates+f.updates, errDown)

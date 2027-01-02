@@ -72,15 +72,18 @@ systemUUID. TEXT states that no other machine served the address, or that the
 one that did is fenced; the record keeps it as the fencing reference. To
 create a record that disappeared again, give the incarnation its node reports
 with -incarnation; enroll checks that the node sent it in a ReenrollNeeded
-Event on its Node. Without -incarnation, enroll refuses a record that a node
-reports gone in such an Event, and names the incarnation.
+Event on its Node. enroll, reenroll and transfer refuse a record that a node
+reports in such an Event at a later incarnation than N, or at N for another
+machine, and quote the Event; for transfer, N is that of the last owner.
+Without -incarnation, enroll refuses any record that a node so reports.
 
 reenroll appends an owner to the record REALM.IP: NODE, with the machine UUID
 and incarnation that the node reports in its log and in a ReenrollNeeded Event
 on its Node. It checks that the UUID is the Node's systemUUID and that the
 node sent such an Event with these values. When the record's last owner is
 another machine, REF names the record of that one's fencing. The same write
-acknowledges the record's conflicts; run again, it appends nothing.
+acknowledges the record's conflicts. Run again, it writes nothing, and fails
+if the record has more conflicts since.
 
 preflight checks a cluster before dra-voip is installed or upgraded, running
 a copy of itself on each node: with podman exec in the kind node container,
