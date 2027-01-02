@@ -693,6 +693,45 @@ func TestG2UpdateRefreshNat(t *testing.T) {
 	callee.next(t, "UPDATE ")
 }
 
+// A refresh UPDATE and its 200 each move the target of the side they go to
+// (RFC 3311 5.1), so with WITH_NAT_ALIAS a private Contact in either gets
+// the alias of where it came from, and its side the mark. A BYE to either
+// Contact then reaches the side behind the NAT.
+func TestG2UpdateRefreshNatContact(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startCfg(t, append([]byte("#!define WITH_UPDATE_REFRESH\n#!define WITH_NAT_ALIAS\n"), kamailio.G2...), uaList, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	for _, by := range []string{"caller", "callee"} {
+		id, callee, caller := "refresh-nat-"+by, newRawUA(t), newRawUA(t)
+		c := &call{k: k, id: id, u: &ua{c: callee.c, addr: callee.addr, tag: "callee"}, from: caller.c, cseq: 1}
+		c.post(inviteRequest(caller.addr, id, "callee@"+callee.addr, offer))
+		callee.reply(callee.next(t, "INVITE "), "200 OK", answerSDP)
+		c.route = string(recordRoute.FindSubmatch(caller.next(t, "SIP/2.0 200").b)[1])
+		c.ack()
+		callee.next(t, "ACK ")
+		if rec := k.record(id); rec["caal"] != "" || rec["eaal"] != "" {
+			t.Fatalf("record before the UPDATE: %v, want no caal or eaal", rec)
+		}
+		c.cseq++
+		c.post(strings.Replace(c.in("UPDATE", "192.0.2.11:5070", ""), "192.0.2.11:5070;branch", "192.0.2.11:5070;rport;branch", 1))
+		update := callee.next(t, "UPDATE ")
+		callee.reply(update, "200 OK\r\nContact: <sip:callee@10.255.255.1:5060>", "")
+		toCaller := string(contactURI.FindSubmatch(update.b)[1])
+		toCallee := string(contactURI.FindSubmatch(caller.next(t, "SIP/2.0 200").b)[1])
+		if rec := k.record(id); rec["caal"] != "1" || rec["eaal"] != "1" {
+			t.Errorf("record after the UPDATE: %v, want caal and eaal 1", rec)
+		}
+		if by == "caller" {
+			c.cseq++
+			c.post(strings.Replace(c.in("BYE", "192.0.2.11:5070", ""), "BYE sip:callee@"+callee.addr, "BYE "+toCallee, 1))
+			callee.next(t, "BYE ")
+		} else {
+			c.u.send(k, strings.Replace(c.byeFromCallee(), "sip:caller@127.0.0.1:9", toCaller, 1))
+			caller.next(t, "BYE ")
+		}
+	}
+}
+
 // toPCMA changes an SDP of PCMU to PCMA.
 var toPCMA = strings.NewReplacer("RTP/AVP 0", "RTP/AVP 8", "rtpmap:0 PCMU", "rtpmap:8 PCMA")
 
