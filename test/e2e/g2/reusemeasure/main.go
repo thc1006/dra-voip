@@ -24,7 +24,12 @@ limitations under the License.
 // Cooling.
 // In each group as many pairs start with A as with B.
 //
+// read prints, from the samples of a run in DIR, which relay gave its block
+// to which, and between which two times the next became a candidate.
+//
 // Usage: reusemeasure plan SEED
+//
+//	reusemeasure read DIR
 package main
 
 import (
@@ -36,7 +41,7 @@ import (
 	"strconv"
 )
 
-var errUsage = errors.New("usage: reusemeasure plan SEED")
+var errUsage = errors.New("usage: reusemeasure plan SEED | read DIR")
 
 func main() {
 	err := run(os.Args[1:], os.Stdout)
@@ -64,6 +69,12 @@ func run(args []string, stdout io.Writer) error {
 			return errUsage
 		}
 		return enc.Encode(plan(seed))
+	case "read":
+		r, err := read(args[1])
+		if err != nil {
+			return err
+		}
+		return enc.Encode(r)
 	}
 	return errUsage
 }

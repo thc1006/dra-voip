@@ -58,7 +58,7 @@ func TestPlan(t *testing.T) {
 }
 
 func TestUsage(t *testing.T) {
-	for _, args := range [][]string{{}, {"plan"}, {"plan", "x"}, {"plan", "1", "2"}, {"x", "1"}} {
+	for _, args := range [][]string{{}, {"plan"}, {"plan", "x"}, {"plan", "1", "2"}, {"read"}, {"x", "1"}} {
 		if err := run(args, io.Discard); !errors.Is(err, errUsage) {
 			t.Errorf("run(%q) = %v, want the usage", args, err)
 		}
