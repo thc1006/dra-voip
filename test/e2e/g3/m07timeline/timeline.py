@@ -14,6 +14,7 @@
 
 """Print when the API server, the nodes, the Pod and SIPp came back in an M07 api-sigkill run."""
 import argparse
+import csv
 import datetime as dt
 import json
 from pathlib import Path
@@ -126,6 +127,30 @@ def pod(raw):
     return {"uid": item["metadata"]["uid"], "node": item["spec"]["nodeName"]}
 
 
+def completed(raw):
+    """The time of each row of SIPp's statistics, and the calls completed by then."""
+    return [(epoch(r["CurrentTime"].split("\t")[2]), int(r["SuccessfulCall(C)"]))
+            for r in csv.DictReader(raw.splitlines(), delimiter=";")]
+
+
+def calls(raw, rows, up, gaps):
+    """SIPp's first completed call, which lies between two rows of its statistics."""
+    new = json.loads(raw)
+    if new.get("ended"):
+        gaps.append("SIPp or its UAS ended early")
+    done = next((i for i, (_, n) in enumerate(rows) if n), None)
+    out = {"placed": new["placed"], "first_completed_ns": None}
+    if done is None:
+        gaps.append("SIPp completed no call")
+    else:
+        times = [at - up for at, _ in rows[max(done - 1, 0):done + 1]]
+        out["first_completed_ns"] = times if done else [None, *times]
+    first = new["firstCompleted"]
+    require((first is None) == (done is None) and (first is None or abs(epoch(first) - up - times[-1]) < 1000),
+            "new-call.json and new.csv differ")
+    return out
+
+
 def analyze(root):
     gaps, errors = [], []
 
@@ -135,7 +160,7 @@ def analyze(root):
             return parse((root / name).read_text(encoding="utf-8"))
         except FileNotFoundError:
             gaps.append(f"no {name}")
-        except (ValueError, KeyError, TypeError) as e:
+        except (AttributeError, LookupError, TypeError, ValueError) as e:
             errors.append(f"{name}: {e}")
         return None
 
@@ -154,6 +179,9 @@ def analyze(root):
         "pod_before": read("kamailio-before.json", pod),
         "pod_after": read("kamailio-after.json", pod),
     }
+    rows = read("new.csv", completed)
+    out["calls"] = read("new-call.json", lambda raw: calls(raw, rows, up, gaps)) if rows is not None else None
+    out["refused_before_start"] = read("uac-new.err", lambda raw: raw.count("received 'SIP/2.0 503 Not Ready"))
     if out["pod_before"] != out["pod_after"]:
         gaps.append("the Pod or its node is another after the kill")
     return out | {"gaps": gaps, "errors": errors}

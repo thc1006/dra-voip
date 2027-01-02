@@ -44,6 +44,8 @@ class Timeline(unittest.TestCase):
                       (1006.5, "slice", 1, "refused"), (1041, "slice", 0, "8 "), (1042, "slice", 0, SLICE),
                       (1051, "rules", 0, "-j REJECT"), (1052, "requests", 0, RULE), (1052, "rules", 0, RULE)]
         self.node()
+        self.put("uac-new.err", "1029.5: received 'SIP/2.0 503 Not Ready\nVia: x\n" * 2)
+        self.sipp((1049, 5, 0), (1050, 6, 2), (1051, 7, 3))
 
     def put(self, name, text):
         (self.root / name).write_text(text, encoding="utf-8")
@@ -54,6 +56,10 @@ class Timeline(unittest.TestCase):
     def node(self, end="# end\n"):
         self.put("service-cp.tsv", "".join(f"{t}\t{t}\t{kind}\t{rc}\t{text}\n" for t, kind, rc, text in self.reads) + end)
 
+    def sipp(self, *rows, first=1050, ended=False):
+        self.put("new.csv", "CurrentTime;TotalCallCreated;SuccessfulCall(C)\n" + "".join(f"d\tt\t{t};{n};{done}\n" for t, n, done in rows))
+        self.put("new-call.json", json.dumps({"placed": rows[-1][1], "firstCompleted": first, "ended": ended}))
+
     def analyze(self):
         return timeline.analyze(self.root)
 
@@ -63,6 +69,36 @@ class Timeline(unittest.TestCase):
         self.assertEqual(out["marks_ns"]["ready"], 7 * S)
         self.assertEqual(out["api_start"], {"move_ns": [S // 10, S // 5], "seen_ns": 3 * S})
         self.assertEqual(out["service"]["first_200_ns"], [5 * S, 5 * S + 1])
+
+    def test_calls(self):
+        out = self.analyze()
+        self.assertEqual(out["calls"], {"placed": 7, "first_completed_ns": [9 * S, 10 * S]})
+        self.assertEqual(out["refused_before_start"], 2)
+
+    def test_calls_without_a_row_before(self):
+        self.sipp((1050, 6, 2))
+        self.assertEqual(self.analyze()["calls"]["first_completed_ns"], [None, 10 * S])
+
+    def test_no_call_completed(self):
+        self.sipp((1050, 6, 0), first=None, ended=True)
+        out = self.analyze()
+        self.assertIsNone(out["calls"]["first_completed_ns"])
+        self.assertEqual(out["gaps"], ["SIPp or its UAS ended early", "SIPp completed no call"])
+
+    def test_calls_that_differ(self):
+        for name, rows, first in (("another time", [(1049, 5, 0), (1050, 6, 2)], 1049), ("none in the rows", [(1050, 6, 0)], 1050),
+                                  ("none in new-call.json", [(1050, 6, 2)], None)):
+            with self.subTest(name):
+                self.sipp(*rows, first=first)
+                self.assertEqual(self.analyze()["errors"], ["new-call.json: new-call.json and new.csv differ"])
+
+    def test_bad_call_files(self):
+        for name, bad in ("new-call.json", "[]"), ("new.csv", "CurrentTime;SuccessfulCall(C)\n1050;2\n"):
+            with self.subTest(name):
+                self.sipp((1049, 5, 0), (1050, 6, 2))
+                self.put(name, bad)
+                out = self.analyze()
+                self.assertEqual(([e.split(":")[0] for e in out["errors"]], out["calls"], out["refused_before_start"]), ([name], None, 2))
 
     def test_node(self):
         self.assertEqual(self.analyze()["nodes"], {"cp": {
