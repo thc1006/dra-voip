@@ -209,6 +209,9 @@ log "QUIET set"
 drained
 
 g2_images
+# The images' build records have the config IDs, images-*.txt only digests.
+mkdir -p "$out/image-records"
+cp "$stage"/*.json "$out/image-records/"
 g2_manifests
 # The port that N02's NAT gives ua-a's SIP is not known here: 0 is any.
 [[ $variant != *" -case N02 "* ]] || echo "1 10.77.0.21 32 0" >>"$out/ua.list"
