@@ -754,33 +754,37 @@ func TestG2ReinviteCodecChange(t *testing.T) {
 	}
 }
 
+// cancelRinging has c's re-INVITE ring at the callee and then canceled, and
+// returns the callee's way to reply to it.
+func (c *call) cancelRinging(t *testing.T) (reply func(int)) {
+	t.Helper()
+	select {
+	case reply = <-c.u.later:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the re-INVITE did not reach the callee")
+	}
+	// tm forwards a CANCEL only once it has stored a provisional reply,
+	// as it has when the caller gets the 180.
+	reply(180)
+	_ = c.from.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for buf := make([]byte, 65535); !bytes.HasPrefix(buf, []byte("SIP/2.0 180 ")); {
+		if _, err := c.from.Read(buf); err != nil {
+			t.Fatalf("no 180 at the caller: %v", err)
+		}
+	}
+	// in ends the branch with the method; a CANCEL has the INVITE's.
+	c.post(strings.Replace(c.in("CANCEL", c.from.LocalAddr().String(), ""), "-CANCEL\r\n", "-INVITE\r\n", 1))
+	c.u.next(t, "CANCEL")
+	return reply
+}
+
 // A CANCEL of a change back to PCMU reaches the callee, whose 487 the
 // caller gets, and the relay gets the restore of the PCMA exchange, as
 // after a rejection (RFC 3261 14.1).
 func TestG2CancelCodecChange(t *testing.T) {
 	k, b, u, c := codecCall(t, "codec-cancel")
 	u.re.Store(0)
-	k.sent = func() {
-		var reply func(int)
-		select {
-		case reply = <-u.later:
-		case <-time.After(5 * time.Second):
-			t.Fatal("the re-INVITE did not reach the callee")
-		}
-		// tm forwards a CANCEL only once it has stored a provisional reply,
-		// as it has when the caller gets the 180.
-		reply(180)
-		_ = c.from.SetReadDeadline(time.Now().Add(5 * time.Second))
-		for buf := make([]byte, 65535); !bytes.HasPrefix(buf, []byte("SIP/2.0 180 ")); {
-			if _, err := c.from.Read(buf); err != nil {
-				t.Fatalf("no 180 at the caller: %v", err)
-			}
-		}
-		// in ends the branch with the method; a CANCEL has the INVITE's.
-		c.post(strings.Replace(c.in("CANCEL", c.from.LocalAddr().String(), ""), "-CANCEL\r\n", "-INVITE\r\n", 1))
-		u.next(t, "CANCEL")
-		reply(487)
-	}
+	k.sent = func() { c.cancelRinging(t)(487) }
 	if _, m := c.send("INVITE", offer); m.Status != 487 {
 		t.Errorf("canceled re-INVITE: final response %d, want the callee's 487", m.Status)
 	}
@@ -1226,6 +1230,89 @@ func TestG2ReinviteTimeout(t *testing.T) {
 	}
 	if len(b.got) != 0 {
 		t.Errorf("the relay got\n%s", <-b.got)
+	}
+}
+
+// A canceled re-INVITE that the callee never ends gets tm's 487, and the
+// call goes on, so the relay gets the rollback. Without WITH_ROLLBACK the
+// outcome counts as unknown, and a late 487 still brings the restore.
+func TestG2CancelNoFinalReply(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, table string
+		cfg         []byte
+		undo, late  []string
+	}{
+		{"rollback", "rbk1", rollbackCfg, []string{"rb"}, nil},
+		{"restore", "resu", kamailio.G2, nil, []string{"v1-xo", "v1-xa"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newNGBackend(t, false)
+			k := startCfg(t, tc.cfg, uaList, b.sock(1)+"modparam(\"tm\", \"fr_inv_timer\", 2000)\n")
+			k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+			u := newUA(t, "callee", answerSDP)
+			c := k.dial("cancel-silent-"+tc.name, offer, u)
+			recv(t, b.got, "offer")
+			recv(t, b.got, "answer")
+			u.re.Store(0)
+			var reply func(int)
+			k.sent = func() { reply = c.cancelRinging(t) }
+			if _, m := c.send("INVITE", hold); m.Status != 487 {
+				t.Errorf("canceled re-INVITE: final response %d, want tm's 487", m.Status)
+			}
+			k.sent = nil
+			recv(t, b.got, "offer of the re-INVITE")
+			id := fmt.Sprintf("%x-2-c-", md5.Sum([]byte(c.id)))
+			next := func(steps []string) {
+				t.Helper()
+				for _, step := range steps {
+					if got := ngField(recv(t, b.got, step), "dra-request-id"); got != id+step {
+						t.Errorf("the relay got request %s, want %s", got, id+step)
+					}
+				}
+			}
+			next(tc.undo)
+			if n := k.value(tc.table, 1); n != "1" {
+				t.Errorf("%s of set 1: %s, want 1", tc.table, n)
+			}
+			reply(487)
+			next(tc.late)
+			if log := k.settledLog("G2-NO-RESTORE"); log != "" || len(b.got) != 0 {
+				t.Errorf("the relay got %d more requests, and Kamailio logged:\n%s", len(b.got), log)
+			}
+		})
+	}
+}
+
+// Once the callee's own re-INVITE has succeeded, the end of a canceled one
+// of the caller undoes nothing.
+func TestG2CancelNoFinalReplyLate(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startCfg(t, rollbackCfg, uaList, b.sock(1)+"modparam(\"tm\", \"fr_inv_timer\", 4000)\n")
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u, caller := newUA(t, "callee", answerSDP), newUA(t, "f-cancel-late", offer)
+	c := k.dial("cancel-late", offer, u)
+	u.re.Store(0)
+	caller.re.Store(200)
+	k.sent = func() {
+		c.cancelRinging(t)
+		u.send(k, c.fromCalleeAt(caller, 1, held))
+		u.next(t, "SIP/2.0 200")
+	}
+	if _, m := c.send("INVITE", hold); m.Status != 487 {
+		t.Errorf("canceled re-INVITE: final response %d, want tm's 487", m.Status)
+	}
+	k.sent = nil
+	for _, want := range []string{"offer", "answer", "offer", "offer", "answer"} {
+		if got := ngField(recv(t, b.got, want), "command"); got != want {
+			t.Errorf("the relay got a command %s, want %s", got, want)
+		}
+	}
+	if len(b.got) != 0 {
+		t.Errorf("after the callee's exchange the relay got %d requests, want none", len(b.got))
+	}
+	if _, err := k.call("htable.get", "resu", "s:1"); err == nil {
+		t.Errorf("unknown outcomes of set 1: %s, want none", k.value("resu", 1))
 	}
 }
 
