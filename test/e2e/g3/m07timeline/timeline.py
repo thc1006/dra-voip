@@ -85,6 +85,42 @@ def service(raw, at, gaps):
     return {"first_200_ns": ok, "reads": reads}
 
 
+def node(raw, up, name, gaps):
+    """Per kind of read in a service-NODE.tsv, when the API server's Service
+    lost its endpoint, and the first read after the start that has it again."""
+    lines = raw.split("\n")
+    if lines[-2:] != ["# end", ""]:
+        gaps.append(f"the reads in {name} ended early")
+    reads = {"rules": [], "slice": []}
+    for line in lines[:-1]:
+        fields = line.split("\t", 4)
+        if len(fields) < 5 or fields[2] not in reads:
+            continue
+        start, end, kind, rc, text = fields
+        if rc == "0" and ("-j DNAT" if kind == "rules" else '"addresses"') in text:
+            state = "there"
+        elif rc == "0" or kind == "rules" and rc == "1" and not text:
+            state = "gone"
+        else:
+            state = "unread"
+        reads[kind].append({"read_ns": [epoch(start) - up, epoch(end) - up], "state": state})
+    out = {}
+    for kind, all_reads in reads.items():
+        if not all_reads:
+            continue
+        back = next((i for i, r in enumerate(all_reads) if r["read_ns"][0] >= 0 and r["state"] == "there"), None)
+        out[kind] = {
+            "gone_ns": next((r["read_ns"] for r in all_reads if r["read_ns"][0] < 0 and r["state"] == "gone"), None),
+            "read_before": all_reads[back - 1] if back else None,
+            "back_ns": all_reads[back]["read_ns"] if back is not None else None,
+        }
+        if back is None:
+            gaps.append(f"no {kind} in {name} with the endpoint after the start")
+        elif back == 0 or all_reads[back - 1]["state"] == "there":
+            gaps.append(f"no {kind} in {name} without the endpoint before it was back")
+    return out
+
+
 def pod(raw):
     item, = json.loads(raw)["items"]
     return {"uid": item["metadata"]["uid"], "node": item["spec"]["nodeName"]}
@@ -113,6 +149,8 @@ def analyze(root):
         "api_stop": read("api-stop.json", lambda raw: change(raw, up)),
         "api_start": read("api-start.json", lambda raw: change(raw, up)),
         "service": read("readyz.tsv", lambda raw: service(raw, at, gaps)),
+        "nodes": {name[len("service-"):-len(".tsv")]: read(name, lambda raw: node(raw, up, name, gaps))
+                  for name in sorted(p.name for p in root.glob("service-*.tsv"))},
         "pod_before": read("kamailio-before.json", pod),
         "pod_after": read("kamailio-after.json", pod),
     }
