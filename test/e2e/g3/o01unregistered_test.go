@@ -97,6 +97,7 @@ func TestO01Unregistered(t *testing.T) {
 		{"no marks", map[string]string{"marks.tsv": "-"}, results{"o01-cooling": "void", "o01-not-published": "void", "o01-relays": "void"}},
 		{"retired clean", map[string]string{"record-after.json": strings.Replace(good["record-after.json"], `"retiredBlocks": [{"name": "b1"`, `"retiredBlocks": [{"name": "b1", "clean": true`, 1)}, results{"o01-retired": "fail"}},
 		{"never ready to register", map[string]string{"relayepoch-ready.json": good["relayepoch-ended.json"]}, results{"o01-precondition": "void"}},
+		{"not ended", map[string]string{"relayepoch-ended.json": good["relayepoch-ready.json"]}, results{"o01-precondition": "void"}},
 		{"registered", map[string]string{"relayepoch-ended.json": registered}, results{"o01-precondition": "void"}},
 		{"a candidate", map[string]string{"relayepoch-ended.json": strings.Replace(registered, "registered", "candidate", 1)}, results{"o01-precondition": "void"}},
 		{"another RelayEpoch", map[string]string{"relayepoch-ended.json": strings.Replace(good["relayepoch-ended.json"], "e1", "e2", 1)}, results{"o01-precondition": "void"}},
