@@ -21,6 +21,7 @@ package node
 import (
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -95,6 +96,20 @@ func failOnce(t *testing.T, point string) {
 	err := os.WriteFile(filepath.Join(fault.Dir, "faults.json"), []byte(`[{"point":"`+point+`","action":"error","count":1,"errno":5}]`), 0o600)
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// An Unprepare that fails after its revocation publishes the block's taint
+// too.
+func TestFailedUnpreparePublishesTaint(t *testing.T) {
+	tn, _, other, taints := publishTwo(t)
+	tn.mustPrepare(t)
+	failOnce(t, fault.UnprepareAfterRevoke)
+	if err := tn.unprepare(t, testUID); err == nil {
+		t.Fatal("Unprepare did not fail")
+	}
+	if want := (taintsPlugin{testBlock: "Prepared", other: "Cooling"}); !maps.Equal(taints, want) {
+		t.Errorf("published taints %v, want %v", taints, want)
 	}
 }
 
