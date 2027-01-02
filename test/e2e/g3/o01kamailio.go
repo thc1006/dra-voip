@@ -130,7 +130,8 @@ func claimMedia(file, record string) (Media, error) {
 }
 
 // newRelays judges o01-relays: each worker has the relay asked for after the
-// restart, registered in the incarnation in which Kamailio is open.
+// restart, registered in the incarnation in which Kamailio is open at the
+// end of the run.
 func newRelays(dir string) g1.Observation {
 	var epochs v1alpha1.RelayEpochList
 	var terms v1alpha1.ControlTermList
@@ -138,14 +139,23 @@ func newRelays(dir string) g1.Observation {
 	if err := readList(filepath.Join(dir, "relayepochs.json"), &epochs); err != nil {
 		return g1.NewObservation("o01-relays", nil, []string{err.Error()})
 	}
-	now, err := "", readList(filepath.Join(dir, "controlterms.json"), &terms)
+	err := readList(filepath.Join(dir, "controlterms.json"), &terms)
+	var term v1alpha1.ControlTermStatus
 	for _, t := range terms.Items {
 		if t.Name == "kamailio-0" {
-			now = t.Status.FenceAck.Incarnation
+			term = t.Status
 		}
 	}
+	now := term.FenceAck.Incarnation
 	if err != nil || now == "" {
 		voids = append(voids, fmt.Sprintf("the ControlTerm kamailio-0 has no incarnation: %v", err))
+	}
+	switch term.Admission {
+	case "Open":
+	case "Closed", "ClosedUnconfirmed":
+		fails = append(fails, fmt.Sprintf("Kamailio is %s: %s", term.Admission, term.AdmissionReason))
+	default:
+		voids = append(voids, fmt.Sprintf("the ControlTerm kamailio-0 has the admission %q", term.Admission))
 	}
 	for node, file := range o01Workers {
 		var claim resourceapi.ResourceClaim
