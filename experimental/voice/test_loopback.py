@@ -13,11 +13,12 @@
 # limitations under the License.
 
 import json
+import socket
 import tempfile
 import unittest
 from pathlib import Path
 
-from loopback import LOUD, QUIET, RTP, check_stream, grade, rtp, ulaw
+from loopback import IP, LOUD, QUIET, RTP, Lab, check_stream, grade, rtp, ulaw
 
 
 class TestLoopback(unittest.TestCase):
@@ -53,6 +54,17 @@ class TestLoopback(unittest.TestCase):
     def test_wrap(self):
         packets = [RTP.pack(128, 0, s, t, 1) for s, t in ((65535, 2**32 - 160), (0, 0), (1, 160))]
         check_stream(packets, ())
+
+    def test_receive_keeps_bad_packet(self):
+        with Lab() as lab, socket.socket(type=socket.SOCK_DGRAM) as gateway:
+            gateway.bind((IP, lab.rtp))
+            for name, sender, packet in (("source", lab.proxy, rtp([LOUD])[0]), ("length", gateway, b"bad")):
+                with self.subTest(name):
+                    lab.packets.clear()
+                    sender.sendto(packet, lab.relay.getsockname())
+                    with self.assertRaisesRegex(RuntimeError, "RTP from elsewhere"):
+                        lab.receive()
+                    self.assertEqual([p for _, p in lab.packets], [packet])
 
     def test_ulaw(self):
         values = [int.from_bytes(ulaw(bytes([c])), "little", signed=True) for c in (0xFF, 0x7F, 0x80, 0x00, 0xFE)]

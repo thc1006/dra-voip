@@ -151,10 +151,10 @@ class Lab:
             return False
         data, control, _, source = self.relay.recvmsg(2048, 64)
         self.read.append(time.time_ns())
-        require(source == (IP, self.rtp) and len(data) == 172, "RTP from elsewhere or of another length")
         stamp = next(d for level, kind, d in control if (level, kind) == (socket.SOL_SOCKET, SO_TIMESTAMPNS))
         seconds, ns = struct.unpack("qq", stamp)
         self.packets.append((seconds * 10**9 + ns, data))
+        require(source == (IP, self.rtp) and len(data) == 172, "RTP from elsewhere or of another length")
         return True
 
     def reply(self, frames=30):
