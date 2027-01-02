@@ -1082,6 +1082,36 @@ func TestCoolingNotOffered(t *testing.T) {
 	}
 }
 
+// A block that is no longer Cooling, or has a holder, when the offer's CAS
+// takes effect stays as it is, though nothing abandoned the offer.
+func TestOfferChecksBlockAgain(t *testing.T) {
+	for _, c := range []struct{ state, holder string }{{"Quarantined", ""}, {"Prepared", testUID}, {"Cooling", testUID}} {
+		tn := newTestNode(t)
+		tn.cooling(t, 5)
+		tn.Boottime = func() int64 { return 42 + int64(CoolingTime) }
+		tn.api.onCAS = func() {
+			err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+				return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
+					b.State, b.ClaimUID = c.state, c.holder
+					return nil
+				})
+			})
+			if err != nil {
+				t.Error(err)
+			}
+		}
+		if err := tn.FinishCooling(t.Context()); err == nil || !strings.Contains(err.Error(), "not offered") {
+			t.Errorf("%s held by %q: %v, want it not offered", c.state, c.holder, err)
+		}
+		if b := tn.block(t); b.State != c.state || b.ClaimUID != c.holder || b.CoolingBase != 5 {
+			t.Errorf("%s held by %q: block %+v, want it as it was", c.state, c.holder, b)
+		}
+		if open := tn.openIntents(t); len(open) != 0 {
+			t.Errorf("%s held by %q: open intents %+v, want none", c.state, c.holder, open)
+		}
+	}
+}
+
 // A packet that comes after the first read of the counter, before the
 // external lock, still keeps the block from Available.
 func TestCoolingInboundBeforeLock(t *testing.T) {

@@ -738,10 +738,16 @@ func (n *Node) offer(ctx context.Context, b state.NamedBlock) error {
 
 // commitOffer commits relaxation in, whose CAS took effect: its cooled
 // block is Available, without an epoch or a counter base. A SIGTERM now
-// still commits it (decision 8, T_post).
+// still commits it (decision 8, T_post). If the block is not Cooling or has
+// a holder, it stays as it is and the intent is abandoned.
 func (n *Node) commitOffer(ctx context.Context, in reconcile.Intent) error {
 	block := in.Body.Block
-	return n.commitBlockState(context.WithoutCancel(ctx), block, func(tx *ledgerTx, _ state.BlockRecord) (string, error) {
+	var refused error
+	err := n.commitBlockState(context.WithoutCancel(ctx), block, func(tx *ledgerTx, b state.BlockRecord) (string, error) {
+		if b.State != "Cooling" || b.ClaimUID != "" {
+			refused = fmt.Errorf("block %s is %s, held by %q: not offered", block, b.State, b.ClaimUID)
+			return b.State, tx.Abandon(in.TxnID)
+		}
 		err := tx.tx.ChangeBlock(n.Record, block, func(r *state.BlockRecord) error {
 			r.Epoch, r.CoolingBase, r.CoolingCounter, r.CoolingTable = ids.EpochID{}, 0, 0, 0
 			return nil
@@ -751,6 +757,7 @@ func (n *Node) commitOffer(ctx context.Context, in reconcile.Intent) error {
 		}
 		return "Available", n.Reconcile.Commit(tx, in.TxnID)
 	})
+	return cmp.Or(err, refused)
 }
 
 // moved reads the media counter of cooling block b and returns why b
