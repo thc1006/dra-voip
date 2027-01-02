@@ -701,7 +701,8 @@ records of the new boot.
 clone with no changes at the commit under test: the images, a dra-voip-node image with the
 `dravoip_faults` build of the binary for the `register-early` variant, a voip-relay image
 with its `dravoip_faults` build for the gate fault cases, `RELAY_FAULTS` in `images.env`,
-whose binary and `sbom.txt` stay in `relay-faults/` for their judge, SIPp's image in `sipp/`,
+whose binary and `sbom.txt` stay in `relay-faults/` for their judge, a voip-kamailio-executor
+image with its `dravoip_faults` build, `EXECUTOR_FAULTS`, SIPp's image in `sipp/`,
 which only the UA VMs load, and the tools d11.sh runs. A formal run takes a stage from a clone
 whose `.git` is a directory; `-check` also takes a `git worktree`, where Go writes the commit
 into a binary too. `-rollback` also builds RTPengine mr26.3.1.8 for the rollback cases, into
