@@ -936,7 +936,7 @@ them are PASS. It prints no verdict if one of these files is missing, or if:
 - the runs are of more than one commit;
 - a `verdict.json` has another case, observation or verdict than the `run.json` beside it;
 - a verdict does not follow from the observations beside it;
-- `SHA256SUMS` has another hash for a summary;
+- `SHA256SUMS` has anything but one line, with the hash of the summary beside it;
 - `end-revert.txt` is not empty, or `end-check.txt` has a check that failed.
 
 It does not read the captures and logs again. `test/e2e/g3/cmd/judge` does. That command replaces

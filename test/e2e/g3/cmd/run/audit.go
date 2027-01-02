@@ -190,8 +190,8 @@ func auditSummary(a g1.Attempt, dir string) (g1.Summary, error) {
 		return s, fmt.Errorf("%s in %s is not the summary of its runs, which are %s %q", name, dir, s.Verdict, s.Reasons)
 	}
 	sums, err := os.ReadFile(filepath.Join(dir, "SHA256SUMS"))
-	if err == nil && !bytes.Contains(sums, fmt.Appendf(nil, "%x  %s\n", sha256.Sum256(got), name)) {
-		err = fmt.Errorf("SHA256SUMS in %s has another hash for %s, or none", dir, name)
+	if err == nil && !bytes.Equal(sums, fmt.Appendf(nil, "%x  %s\n", sha256.Sum256(got), name)) {
+		err = fmt.Errorf("SHA256SUMS in %s is not the one line of %s", dir, name)
 	}
 	return s, err
 }
