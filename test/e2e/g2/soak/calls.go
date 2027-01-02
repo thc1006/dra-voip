@@ -164,8 +164,13 @@ func carriers(dir string, f *findings) (map[string][]string, bool) {
 			f.voidf("the journal of claim %s: %v", uid, err)
 		}
 		whole = whole && err == nil
+		epoch := re.Spec.Epoch
+		// The seal has the journal's own epoch, if the claim has others too.
+		if n := len(records); n > 0 && records[n-1].Kind == journal.Seal {
+			epoch = records[n-1].ID
+		}
 		for id := range carried(records) {
-			out[id] = append(out[id], re.Spec.Epoch)
+			out[id] = append(out[id], epoch)
 		}
 	}
 	return out, whole
