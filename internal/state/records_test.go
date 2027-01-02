@@ -374,6 +374,41 @@ func TestRecordCounts(t *testing.T) {
 	}
 }
 
+// The incarnation changes only while the record acked no generation and has
+// no open intent, and nothing else of its gen does.
+func TestSetIncarnation(t *testing.T) {
+	db := recordDB(t)
+	const r = "lab.10.77.0.12"
+	localUpdate(t, db, func(tx *LocalTx) error {
+		if err := tx.CreateRecord(r, Gen{Incarnation: 2, LocalGen: 3, FirstSeq: 4, NextSeq: 5}); err != nil {
+			return err
+		}
+		if err := tx.SetIncarnation(r, 1); err != nil {
+			return err
+		}
+		if g, err := tx.Gen(r); err != nil || g != (Gen{Incarnation: 1, LocalGen: 3, FirstSeq: 4, NextSeq: 5}) {
+			t.Errorf("gen %+v, %v; want only incarnation 1 in it changed", g, err)
+		}
+		if err := tx.WriteIntent(r, testTxn, Intent{Kind: IntentInit, State: IntentSent}); err != nil {
+			return err
+		}
+		if err := tx.SetIncarnation(r, 2); err == nil {
+			t.Error("a record with an open intent changed its incarnation")
+		}
+		if err := errors.Join(tx.Abandon(r, testTxn, 1), tx.SetIncarnation(r, 2)); err != nil {
+			t.Errorf("with its intent abandoned: %v", err)
+		}
+		const acked = "lab.10.77.0.13" // without an intent
+		if err := tx.CreateRecord(acked, Gen{Incarnation: 1, LocalGen: 1, AckedGen: 1}); err != nil {
+			return err
+		}
+		if err := tx.SetIncarnation(acked, 2); err == nil {
+			t.Error("a record that acked a generation changed its incarnation")
+		}
+		return nil
+	})
+}
+
 // A change cannot move what only the store moves: the incarnation, the
 // writeID numbers and the counts of a record, the files of a grant.
 func TestChangesKeepStoreFields(t *testing.T) {

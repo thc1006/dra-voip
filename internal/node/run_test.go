@@ -1697,7 +1697,7 @@ func TestLedgerStopsAtDamagedGen(t *testing.T) {
 		{"round", 6, func(tn *testNode) error { return tn.reconcileRound(t.Context()) }},
 		{"start", 10, func(tn *testNode) error { return tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()) }},
 		{"isolation", 10, func(tn *testNode) error { return tn.isolate(t.Context(), tn.api.eo.DeepCopy(), nil, 10) }},
-		{"initialization", 6, func(tn *testNode) error { return tn.initialize(t.Context(), 1, nil) }},
+		{"initialization", 6, func(tn *testNode) error { return tn.initialize(t.Context(), new(testEO()), nil) }},
 		{"transfer", 10, func(tn *testNode) error { return tn.transfer(t.Context(), tn.api.eo.DeepCopy()) }},
 	} {
 		tn := newStartNode(t)

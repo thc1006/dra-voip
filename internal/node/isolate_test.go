@@ -256,6 +256,7 @@ func TestIsolateUnlistedBlock(t *testing.T) {
 // After a transfer, a block that no entry of the record gives is isolated
 // also when a later round or start does the isolation: one not listed, or one
 // whose retired entry does not parse. One that the status lists is Retired.
+// The claims that the owners retired are stored before the isolation.
 func TestTransferUnlistedRetried(t *testing.T) {
 	for _, entry := range []string{"none", "retired", "retired and in the status"} {
 		for _, start := range []bool{false, true} {
@@ -271,6 +272,7 @@ func TestTransferUnlistedRetried(t *testing.T) {
 			if entry == "retired and in the status" {
 				tn.api.eo.Status.RetiredBlocks, want = []v1alpha1.RetiredBlock{{Name: testBlock}}, "Retired"
 			}
+			tn.api.eo.Spec.Owners[0].RetiredClaimUIDs = []string{testUID}
 			run := tn.reconcileRound
 			if start {
 				run = func(ctx context.Context) error { return tn.reconcileStart(ctx, tn.record()) }
@@ -287,6 +289,9 @@ func TestTransferUnlistedRetried(t *testing.T) {
 				t.Fatalf("entry %s, start %t: %v with the isolation refused, want ErrRetry", entry, start, err)
 			}
 			tn.Ledger.Now, tn.Ledger.frozen = now, time.Time{}
+			if err := tn.unused(t.Context(), testUID); err == nil {
+				t.Errorf("entry %s, start %t: the retired claim counts as unused", entry, start)
+			}
 			relay := tn.relayOnGate(t)
 			if err := run(t.Context()); err != nil {
 				t.Errorf("entry %s, start %t: %v", entry, start, err)

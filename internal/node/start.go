@@ -385,7 +385,7 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 		if err != nil {
 			return err
 		}
-		return n.initialize(ctx, eo.Spec.Owners[0].Incarnation, blocks)
+		return n.initialize(ctx, eo, blocks)
 	case d.Row == 7:
 		return n.transfer(ctx, eo)
 	case d.Row == 3:
@@ -777,17 +777,16 @@ func (n *Node) writeBack(ctx context.Context) error {
 
 // initialize is row 6: the record and its blocks, Available, unless an
 // earlier start stored them, then the initialization's relaxation.
-func (n *Node) initialize(ctx context.Context, incarnation int64, blocks []endpoint.Block) error {
+func (n *Node) initialize(ctx context.Context, eo *v1alpha1.EndpointOwnership, blocks []endpoint.Block) error {
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
-		if _, ok, err := tx.gen(); err != nil {
+		_, ok, err := tx.gen()
+		if err = errors.Join(err, n.ensure(tx, eo)); err != nil {
 			return err
-		} else if ok {
+		}
+		if ok {
 			// Initializations that failed before their CAS took
 			// generations that were never written.
 			return tx.dropUnsynced()
-		}
-		if err := tx.tx.CreateRecord(n.Record, state.Gen{Incarnation: uint64(incarnation), FirstSeq: 1, NextSeq: 1}); err != nil {
-			return err
 		}
 		for _, b := range blocks {
 			if err := tx.tx.AddBlock(n.Record, n.available(b)); err != nil {

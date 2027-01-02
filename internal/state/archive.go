@@ -329,6 +329,19 @@ func (l *LocalTx) ArchiveRecord(r string) error {
 	return putCounts(l.tx, c)
 }
 
+// Archived reports whether record r of incarnation inc or a later one is
+// archived.
+func (l *LocalTx) Archived(r string, inc uint64) bool {
+	archive := l.tx.Bucket([]byte("archive"))
+	c := archive.Cursor()
+	for k, _ := c.Seek(binary.BigEndian.AppendUint64(nil, inc)); k != nil; k, _ = c.Next() {
+		if archive.Bucket(k).Bucket([]byte(r)) != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // ArchivedEpochs returns the last epoch of each block in r's archived
 // records.
 func (l *LocalTx) ArchivedEpochs(r string) (map[ids.EpochID]Epoch, error) {

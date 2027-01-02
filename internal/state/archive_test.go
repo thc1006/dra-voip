@@ -425,6 +425,25 @@ func TestArchiveRecord(t *testing.T) {
 	}
 }
 
+// Archived finds a record of the incarnation or of a later one, and no other
+// record.
+func TestArchived(t *testing.T) {
+	db := recordDB(t) // testRecord is of incarnation 1
+	const other = "lab.10.77.0.12"
+	localUpdate(t, db, func(tx *LocalTx) error {
+		err := errors.Join(tx.CreateRecord(other, Gen{Incarnation: 3}), tx.ArchiveRecord(other), tx.ArchiveRecord(testRecord))
+		for inc, want := range map[uint64]bool{2: true, 3: true, 4: false} {
+			if got := tx.Archived(other, inc); got != want {
+				t.Errorf("incarnation %d: archived %t, want %t", inc, got, want)
+			}
+		}
+		if tx.Archived(testRecord, 2) {
+			t.Error("a later incarnation of another record counts")
+		}
+		return err
+	})
+}
+
 // Each archived block gives its last epoch, and one that never had a relay
 // gives none.
 func TestArchivedEpochs(t *testing.T) {

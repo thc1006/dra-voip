@@ -80,7 +80,6 @@ func onlyUnread(err error) bool {
 // state.db does not hold is added, Quarantined. A Retired block keeps its
 // state, and one that only eo's status lists is added so.
 func (n *Node) isolate(ctx context.Context, eo *v1alpha1.EndpointOwnership, blocks []endpoint.Block, row int) error {
-	incarnation := eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation
 	var events []ids.EventID
 	var moved []string // the blocks, whose records were from
 	var from []state.BlockRecord
@@ -88,12 +87,8 @@ func (n *Node) isolate(ctx context.Context, eo *v1alpha1.EndpointOwnership, bloc
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
 		events, moved, from = nil, nil, nil
 		at = n.Boottime()
-		if _, ok, err := tx.gen(); err != nil {
+		if err := n.ensure(tx, eo); err != nil {
 			return err
-		} else if !ok {
-			if err := tx.tx.CreateRecord(n.Record, state.Gen{Incarnation: uint64(incarnation), FirstSeq: 1, NextSeq: 1}); err != nil {
-				return err
-			}
 		}
 		open, err := tx.Intents()
 		if err != nil {
@@ -184,6 +179,33 @@ func (n *Node) isolate(ctx context.Context, eo *v1alpha1.EndpointOwnership, bloc
 		errs = append(errs, n.blockQuarantine(ctx, event))
 	}
 	return errors.Join(errs...)
+}
+
+// ensure creates the record, of the incarnation of eo's last owner, if
+// state.db does not hold it. A record of another incarnation that acked no
+// generation takes that owner's, and its open intents are abandoned, unless
+// the archive has that incarnation or a later one. While no generation is
+// acked, each owner's retired Claim UIDs are stored too.
+func (n *Node) ensure(tx *ledgerTx, eo *v1alpha1.EndpointOwnership) error {
+	inc := uint64(eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation)
+	g, ok, err := tx.gen()
+	switch {
+	case err != nil || ok && g.AckedGen > 0:
+		return err
+	case !ok:
+		if err := tx.tx.CreateRecord(n.Record, state.Gen{Incarnation: inc, FirstSeq: 1, NextSeq: 1}); err != nil {
+			return err
+		}
+	case g.Incarnation != inc && !tx.tx.Archived(n.Record, inc):
+		open, err := tx.Intents()
+		for _, in := range open {
+			err = errors.Join(err, tx.Abandon(in.TxnID))
+		}
+		if err = errors.Join(err, tx.tx.SetIncarnation(n.Record, inc)); err != nil {
+			return err
+		}
+	}
+	return n.addOwnersRetired(tx, eo)
 }
 
 // retired is b as a block record Retired before, clean or not.
