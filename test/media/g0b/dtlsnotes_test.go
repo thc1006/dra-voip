@@ -42,9 +42,10 @@ func handshake(at time.Time, src, dst netip.AddrPort, epoch, kind byte) capture.
 	return capture.UDP{At: at, Src: src, Dst: dst, Payload: []byte{22, 254, 253, 0, epoch, 0, 0, 0, 0, 0, 0, 0, 1, kind}}
 }
 
-// The notes have the DTLS from the re-INVITE on, not the setup's or other
-// hosts', and the longest gap in the RTP each way up to the BYE, or without
-// one to the end of the capture. A call without a refusal has none.
+// The notes have the DTLS from the re-INVITE on, not the setup's, other
+// hosts' or an NG request to the gate, and the longest gap in the RTP each
+// way up to the BYE, or without one to the end of the capture. A call
+// without a refusal has none.
 func TestDTLSNotes(t *testing.T) {
 	s, legs := newDTLSRun(t, t.TempDir())
 	s.pcap(t, "relay-1", s.relay)
@@ -74,6 +75,8 @@ func TestDTLSNotes(t *testing.T) {
 	dtls(530, legs.RelayForCaller, legs.Caller, 0)
 	dtls(600, legs.Caller, legs.RelayForCaller, 1)
 	dtls(610, legs.Callee, legs.Caller, 0)
+	s.relay = append(s.relay, capture.UDP{At: at(620), Src: kam, Dst: netip.AddrPortFrom(legs.RelayForCaller.Addr(), 25001),
+		Payload: []byte("2071_5 d7:command4:pinge")})
 	slices.SortStableFunc(s.relay, func(x, y capture.UDP) int { return x.At.Compare(y.At) })
 	s.pcap(t, "relay-1", s.relay)
 	if err := os.Remove(filepath.Join(s.dir, "ua-b", "out", "pjsua.log")); err != nil {
