@@ -477,7 +477,7 @@ func formal(dir, call string) (runjson.Run, error) {
 	if err != nil && !errors.Is(err, g2.ErrKamailioLog) {
 		return runjson.Run{}, err
 	}
-	return judgeRun(call, o, js, append(files, kept...), rec)
+	return judgeRun(call, o, append(js, g2.StageJudgment(dir, r)), append(files, kept...), rec)
 }
 
 // relayStopped reports whether the relay ended in the call of r, the run of
@@ -584,7 +584,7 @@ func unholdDerived(dir string) error {
 
 // sharedRows are the judgments of M01's run that judge what the rules for
 // every lab case ask of each run, so also of the runs that writeDerived writes.
-var sharedRows = []runjson.ID{"path-kamailio-guards", "path-cfg-reads", "path-control-objects", "path-evidence"}
+var sharedRows = []runjson.ID{"path-kamailio-guards", "path-cfg-reads", "path-control-objects", "path-evidence", "path-stage-commit"}
 
 // writeDerived writes the runs that the call of r, a judged formal run of
 // M01 in call, also makes. They get r as INVALID when its environment did
