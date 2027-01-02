@@ -189,7 +189,7 @@ func (f *fakeClient) report(o ReenrollOptions) {
 }
 
 func opts(uuid string) EnrollOptions {
-	return EnrollOptions{Realm: "lab", LocalIP: "10.77.0.11", Node: "w1", MachineUUID: uuid}
+	return EnrollOptions{Realm: "lab", LocalIP: "10.77.0.11", Node: "w1", MachineUUID: uuid, Statement: "a new address"}
 }
 
 func TestEnrollChecksMachine(t *testing.T) {
@@ -240,7 +240,7 @@ func TestEnrollRecord(t *testing.T) {
 			!slices.Equal(r.Finalizers, []string{Finalizer}) || r.ConflictAck != 0 || len(r.Owners) != 1 {
 			t.Fatalf("incarnation %d: record %+v", inc, r)
 		}
-		want := Owner{MachineUUID: uuidA, NodeName: "w1", Incarnation: 1, Reason: "enroll"}
+		want := Owner{MachineUUID: uuidA, NodeName: "w1", Incarnation: 1, Reason: "enroll", FencingRef: "a new address"}
 		if inc > 0 {
 			want.Incarnation, want.Reason = inc, "reenroll"
 		}
@@ -258,6 +258,27 @@ func TestEnrollRecord(t *testing.T) {
 	o.Incarnation = -1
 	if err := Enroll(t.Context(), newFake(), o); err == nil {
 		t.Error("incarnation -1 accepted")
+	}
+}
+
+// Only an enroll with the incarnation that a node reports does without the
+// statement.
+func TestEnrollNeedsStatement(t *testing.T) {
+	for _, inc := range []int64{0, 3} {
+		c := newFake()
+		c.reports = map[string][]string{"w1": {endpoint.EnrollReport("lab.10.77.0.12", uuidA, 3)}}
+		o := opts(uuidA)
+		o.Incarnation, o.Statement = inc, ""
+		if inc > 0 {
+			o.LocalIP = "10.77.0.12"
+		}
+		err := Enroll(t.Context(), c, o)
+		if ok := inc > 0; (err == nil) != ok || (c.creates == 1) != ok {
+			t.Errorf("incarnation %d: %v, %d creates; want ok %t", inc, err, c.creates, ok)
+		}
+		if inc == 0 && (err == nil || !strings.Contains(err.Error(), "needs the statement")) {
+			t.Errorf("incarnation 0: %v, want an error that asks for the statement", err)
+		}
 	}
 }
 
@@ -563,8 +584,9 @@ func TestReenrollRefusesFreshEnroll(t *testing.T) {
 // write, and write no owner.
 func TestOwnerCallFails(t *testing.T) {
 	o := ReenrollOptions{Realm: "lab", LocalIP: "10.77.0.11", Node: "worker-b", MachineUUID: uuidB, Incarnation: 2}
-	first := EnrollOptions(o)
-	first.Incarnation = 0
+	again := EnrollOptions{Realm: o.Realm, LocalIP: o.LocalIP, Node: o.Node, MachineUUID: o.MachineUUID, Incarnation: o.Incarnation}
+	first := again
+	first.Incarnation, first.Statement = 0, "a new address"
 	enroll := func(o EnrollOptions) func(*fakeClient) error {
 		return func(f *fakeClient) error {
 			delete(f.records, recA)
@@ -576,7 +598,7 @@ func TestOwnerCallFails(t *testing.T) {
 		methods []string
 	}{
 		"enroll":                     {enroll(first), []string{"SystemUUID", "List", "Reports", "Create"}},
-		"enroll with an incarnation": {enroll(EnrollOptions(o)), []string{"Reports"}},
+		"enroll with an incarnation": {enroll(again), []string{"Reports"}},
 		"reenroll": {func(f *fakeClient) error {
 			_, err := Reenroll(t.Context(), f, o)
 			return err

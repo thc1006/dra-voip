@@ -88,7 +88,7 @@ func connect(t *testing.T, c plan.Client) *string {
 func TestKubeconfigFlag(t *testing.T) {
 	c := &fakeClient{}
 	for _, args := range [][]string{
-		{"enroll", "-realm", "lab", "-ip", "10.77.0.11", "-node", "w1", "-machine-uuid-from", "file", "-source", uuidFile(t, machine)},
+		{"enroll", "-realm", "lab", "-ip", "10.77.0.11", "-node", "w1", "-machine-uuid-from", "file", "-source", uuidFile(t, machine), "-statement", "a new address"},
 		{"reenroll", "-realm", "lab", "-ip", "10.77.0.11", "-node", "w1", "-machine-uuid", machine, "-incarnation", "3"},
 	} {
 		kubeconfig := connect(t, c)
@@ -172,6 +172,23 @@ func TestMainEnroll(t *testing.T) {
 	}
 	if len(c.created) != 1 {
 		t.Errorf("%d records created", len(c.created))
+	}
+}
+
+// Without an incarnation, the record keeps the statement.
+func TestMainEnrollStatement(t *testing.T) {
+	c := &fakeClient{}
+	connect(t, c)
+	var stdout, stderr bytes.Buffer
+	args := []string{"enroll", "-realm", "lab", "-ip", "10.77.0.12", "-node", "w1", "-machine-uuid-from", "file", "-source", uuidFile(t, machine)}
+	if rc := Main(args, &stdout, &stderr); rc != 1 || !strings.Contains(stderr.String(), "needs the statement") || len(c.created) != 0 {
+		t.Errorf("no -statement: exit %d, stderr %q, %d records created", rc, stderr.String(), len(c.created))
+	}
+	if rc := Main(append(args, "-statement", "a new address"), &stdout, &stderr); rc != 0 || len(c.created) != 1 {
+		t.Fatalf("exit %d, stderr %q, %d records created", rc, stderr.String(), len(c.created))
+	}
+	if o := c.created[0].Owners[0]; o.Reason != "enroll" || o.Incarnation != 1 || o.FencingRef != "a new address" {
+		t.Errorf("owner %+v", o)
 	}
 }
 

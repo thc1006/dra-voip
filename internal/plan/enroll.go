@@ -121,18 +121,24 @@ func oneRecord(ctx context.Context, c Client, node, name string) error {
 
 // EnrollOptions name a record and its first owner. Incarnation is 0 for a
 // first enroll; a record that disappeared is created again with the
-// incarnation its node reports.
+// incarnation its node reports. Statement is the administrator's word that no
+// other machine served the address, or that the one that did is fenced.
 type EnrollOptions struct {
 	Realm, LocalIP, Node, MachineUUID string
 	Incarnation                       int64
+	Statement                         string
 }
 
 // Enroll creates the EndpointOwnership of o.LocalIP, owned by o.Node. An
-// incarnation must be one the node sent in a ReenrollNeeded Event, and
-// without one no node may have reported the record gone.
+// incarnation must be one the node sent in a ReenrollNeeded Event. Without
+// one it needs the statement, which the owner keeps as its fencing reference,
+// and no node may have reported the record gone.
 func Enroll(ctx context.Context, c Client, o EnrollOptions) error {
 	if o.Incarnation < 0 {
 		return fmt.Errorf("incarnation %d is negative", o.Incarnation)
+	}
+	if o.Incarnation == 0 && o.Statement == "" {
+		return errors.New("an enroll without an incarnation needs the statement that no other machine served the address, or that it is fenced")
 	}
 	if err := checkMachine(ctx, c, o.Node, o.MachineUUID); err != nil {
 		return err
@@ -141,7 +147,7 @@ func Enroll(ctx context.Context, c Client, o EnrollOptions) error {
 	if err := oneRecord(ctx, c, o.Node, name); err != nil {
 		return err
 	}
-	owner := Owner{MachineUUID: o.MachineUUID, NodeName: o.Node, Incarnation: 1, Reason: "enroll", At: now()}
+	owner := Owner{MachineUUID: o.MachineUUID, NodeName: o.Node, Incarnation: 1, Reason: "enroll", At: now(), FencingRef: o.Statement}
 	var err error
 	if o.Incarnation > 0 {
 		err = reportedBy(ctx, c, o.Node, endpoint.EnrollReport(name, o.MachineUUID, o.Incarnation))

@@ -1468,11 +1468,16 @@ kind with `kamailio`, without the port ranges of an AddressPartition and with a 
 to the same machine.*
 
 1. Create each record that the snapshot does not have with `dra-voip-plan enroll`, with the
-   incarnation that its node reports in a `ReenrollNeeded` Event. When the Event says that a
-   record has an older owner than the node, the node has added an `OlderOwner` conflict to
-   the record, which freezes it. Keep a machine that a transfer replaced stopped until its
-   record is reenrolled, and do not restart dra-voip-node on the new machine before that.
-   Run this with the values of the Event; it also acknowledges the record's conflicts:
+   incarnation that its node reports in a `ReenrollNeeded` Event. Enroll a record on another
+   machine only once the one that served its address is fenced, as step 1 of
+   [Transferring an address](#transferring-an-address-to-a-new-machine) says. That enroll has
+   no `-incarnation`, and needs the fencing in `-statement`. *Not yet run from this guide.*
+
+   When the Event says that a record has an older owner than the node, the node has added an
+   `OlderOwner` conflict to the record, which freezes it. Keep a machine that a transfer
+   replaced stopped until its record is reenrolled, and do not restart dra-voip-node on the
+   new machine before that. Run this with the values of the Event; it also acknowledges the
+   record's conflicts:
 
    ```
    dra-voip-plan reenroll -realm <realm> -ip <localIP> -node <node> -machine-uuid <UUID> -incarnation <n>

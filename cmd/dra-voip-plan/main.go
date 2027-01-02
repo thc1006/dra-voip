@@ -41,8 +41,8 @@ import (
 )
 
 const usage = `usage: dra-voip-plan enroll -realm REALM -ip IP -node NODE
-           -machine-uuid-from virsh|file -source DOMAIN|FILE [-incarnation N]
-           [-kubeconfig FILE]
+           -machine-uuid-from virsh|file -source DOMAIN|FILE
+           -statement TEXT|-incarnation N [-kubeconfig FILE]
        dra-voip-plan reenroll -realm REALM -ip IP -node NODE
            -machine-uuid UUID -incarnation N [-kubeconfig FILE]
        dra-voip-plan preflight -exec podman|ssh
@@ -67,10 +67,12 @@ const usage = `usage: dra-voip-plan enroll -realm REALM -ip IP -node NODE
 enroll creates the EndpointOwnership REALM.IP, owned by NODE. The machine's
 UUID comes from virsh domuuid of a libvirt domain, or from a file such as a
 copy of a kind node container's /kind/product_uuid, and must be the Node's
-systemUUID. To create a record that disappeared again, give the incarnation
-its node reports with -incarnation; enroll checks that the node sent it in a
-ReenrollNeeded Event on its Node. Without -incarnation, enroll refuses a
-record that a node reports gone in such an Event, and names the incarnation.
+systemUUID. TEXT states that no other machine served the address, or that the
+one that did is fenced; the record keeps it as the fencing reference. To
+create a record that disappeared again, give the incarnation its node reports
+with -incarnation; enroll checks that the node sent it in a ReenrollNeeded
+Event on its Node. Without -incarnation, enroll refuses a record that a node
+reports gone in such an Event, and names the incarnation.
 
 reenroll appends an owner to the record REALM.IP: NODE, with the machine UUID
 and incarnation that the node reports in its log and in a ReenrollNeeded Event
@@ -349,6 +351,7 @@ func enroll(ctx context.Context, args []string, stdout io.Writer) error {
 	f.StringVar(&from, "machine-uuid-from", "", "")
 	f.StringVar(&source, "source", "", "")
 	f.Int64Var(&o.Incarnation, "incarnation", 0, "")
+	f.StringVar(&o.Statement, "statement", "", optional)
 	kubeconfig := f.String("kubeconfig", "", optional)
 	if err := parse(f, args); err != nil {
 		return err
