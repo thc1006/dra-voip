@@ -350,18 +350,31 @@ func (r *report) secondReply() int {
 	return len(seen)
 }
 
-// judge returns what was missing from a call that was hung up. Every call has
-// to have sent all its RTP packets, and needs replyFrames packets of the reply
-// to its first interruption. One with c.reseed has to have sent the second one
-// from another SSRC and needs silence from then on for at least 1 s, since the
-// gateway takes only the first SSRC. Any other with c.length needs new packets
-// of the replies until its end, without a gap of over 1 s, unless c.lost.
+// judge returns what was wrong with a call that was hung up. Every call has to
+// have sent all its RTP packets and got a 200 to its BYE. Its audio has to come
+// from the relay and to be a tone of the gateway's replies, 660 or 880 Hz, with
+// replyFrames packets of the reply to its first interruption. One with c.reseed
+// has to have sent the second one from another SSRC and needs silence from then
+// on for at least 1 s, since the gateway takes only the first SSRC. Any other
+// with c.length needs new packets of the replies until its end, without a gap
+// of over 1 s, unless c.lost.
 func (c *caller) judge() error {
 	if c.rep.PeerBye != 0 {
 		return errors.New("the peer hung up")
 	}
 	if c.rep.Unsent != 0 {
 		return fmt.Errorf("%d RTP packets could not be sent", c.rep.Unsent)
+	}
+	if !strings.HasPrefix(c.rep.ByeReply, "200 ") {
+		return fmt.Errorf("the BYE got %q, want a 200", c.rep.ByeReply)
+	}
+	if c.rep.Strangers != 0 {
+		return fmt.Errorf("got %d packets from elsewhere than the relay", c.rep.Strangers)
+	}
+	for _, g := range c.rep.Got {
+		if g.Tone != "660" && g.Tone != "880" {
+			return fmt.Errorf("packet %d has the tone %q, not that of a reply", g.Seq, g.Tone)
+		}
 	}
 	if second := c.rep.secondReply(); second < replyFrames {
 		return fmt.Errorf("heard %d packets of the reply to the first interruption, want %d", second, replyFrames)
