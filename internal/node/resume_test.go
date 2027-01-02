@@ -225,6 +225,9 @@ func TestPrepareAfterRecordChange(t *testing.T) {
 		if _, _, err := tn.grantFilesOnDisk(); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("files on disk: %v, want none", err)
 		}
+		if n := tn.storedFiles(t); n != 0 {
+			t.Errorf("%d files in state.db, want none", n)
+		}
 		if open := tn.openIntents(t); len(open) != 0 {
 			t.Errorf("open intents %+v, want none", open)
 		}
