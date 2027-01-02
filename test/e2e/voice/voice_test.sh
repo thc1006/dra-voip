@@ -74,10 +74,10 @@ case "$*" in
     while [[ $1 != -out ]]; do shift; done
     call=${2#/calls/}
     printf 'T send\nACK sip\n' >"$calls/$call/sip.log"
-    port=1010
+    relay=192.0.2.11:1010
     case $call in
-      d1-after) port=${DRAINED:-2010} ;;
-      f1-after) port=${KILLED:-3010} ;;
+      d1-after) relay=${DRAINED:-192.0.2.11:2010} ;;
+      f1-after) relay=${KILLED:-192.0.2.11:3010} ;;
       other) echo "caller: the INVITE got 488 Not Acceptable Here" >&2 && exit 1 ;;
       ?1) # goes on until the next relay is a candidate
         [[ $call != "${SHORT:-}" ]] || exit 0
@@ -85,7 +85,7 @@ case "$*" in
         /bin/sleep 1
         ;;
     esac
-    echo "{\"relay\": \"192.0.2.11:$port\"}" >"$calls/$call/call.json"
+    echo "{\"relay\": \"$relay\"}" >"$calls/$call/call.json"
     ;;
   *" pjsua-wrapper "*)
     echo recording >"$calls/pjsua/rec.wav"
@@ -96,6 +96,8 @@ esac
 EOF2
 cat >"$T/fakes/voice-receiver" <<'EOF2'
 #!/bin/sh
+# -plan FILE comes first.
+jq -e '.turns | length == 1 and (.[0] | .start == 0 and .expect == "odd" and .frames == 30)' "$2" >/dev/null || exit 1
 echo "{\"turns\": [${HEARD:-{\"expected_frames\": 27\}}]}"
 exit 2
 EOF2
@@ -132,7 +134,8 @@ fails pjsua-few "pjsua: no whole reply in rec.wav" HEARD='{"expected_frames": 24
 fails pjsua-other "pjsua: no whole reply in rec.wav" HEARD='{"expected_frames": 27, "violations": ["another tone"]}'
 fails pjsua-unread "pjsua: no whole reply in rec.wav" HEARD=' '
 fails early "d1 ended before relay-2 was a candidate" VOICE_DRAINS=1 SHORT=d1
-fails drained "d1-after did not go through relay-2" VOICE_DRAINS=1 DRAINED=1010
-fails killed "f1-after did not go through relay-2" VOICE_KILLS=1 KILLED=3010
+fails drained "d1-after did not go through relay-2" VOICE_DRAINS=1 DRAINED=192.0.2.11:1010
+fails drained-elsewhere "d1-after did not go through relay-2" VOICE_DRAINS=1 DRAINED=192.0.2.12:2010
+fails killed "f1-after did not go through relay-2" VOICE_KILLS=1 KILLED=192.0.2.11:3010
 fails ssrc "ssrc: the packets of the new SSRC did not all get to the gateway" CAPTURED=1
 echo "voice_test.sh: ok"
