@@ -28,9 +28,10 @@
 # 224.0.0.0/3, which holds multicast groups, the broadcast address and masks
 # such as 255.255.255.0, or an IPv6 address in 2000::/3 outside the
 # documentation ranges 2001:db8::/32 and 3fff::/20. Strings count in any case,
-# and empty values are skipped. Text files are read by line and binary ones,
-# such as pcap and WAV files, as raw bytes; sbom.txt files, lists of packages
-# and versions, get only the string checks.
+# and empty values are skipped. When USER is unset or empty, the name of the
+# user ID that runs the check takes its place. Text files are read by line and
+# binary ones, such as pcap and WAV files, as raw bytes; sbom.txt files, lists
+# of packages and versions, get only the string checks.
 #
 # An IPv4 address counts unless what is next to it makes it part of a word, a
 # longer number or a version: a letter, digit, _, . or - before it, or a
@@ -98,14 +99,15 @@ done
 add "${HOME:-}"
 add /home/
 while IFS= read -r p; do add "$p"; done <<<"${MASK_PATTERNS:-}"
-if [[ -n ${USER:-} ]]; then
-  add "/home/$USER"
-  add "$USER@"
-  add "USER=$USER"
+# An environment may leave USER unset; the user ID then gives the name.
+user=${USER:-$(id -un 2>/dev/null)} || user=
+if [[ -n $user ]]; then
+  add "/home/$user"
+  add "$user@"
+  add "USER=$user"
 fi
-# $USER as a word too, unless it is root or runner, which every host of its
-# kind has.
-user=${USER:-}
+# The name as a word too, unless it is root or runner, which every host of
+# its kind has.
 if [[ $user == root || $user == runner ]]; then user=; fi
 
 # word tells whether the n characters at at in s have no letter, digit or _
