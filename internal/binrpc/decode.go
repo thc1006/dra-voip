@@ -17,6 +17,7 @@ limitations under the License.
 package binrpc
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -65,10 +66,41 @@ func readHeader(r io.Reader) (typ byte, bodyLen, cookie uint32, err error) {
 		return 0, 0, 0, fmt.Errorf("header starts with %#x, want %#x", h[0], magic)
 	}
 	l, c := int(h[1]>>2&3)+1, int(h[1]&3)+1
-	if _, err := io.ReadFull(r, h[2:2+l+c]); err != nil {
+	if err := readRest(r, h[2:2+l+c]); err != nil {
 		return 0, 0, 0, err
 	}
 	return h[1] >> 4, uint32(readUint(h[2 : 2+l])), uint32(readUint(h[2+l : 2+l+c])), nil
+}
+
+// readRest fills b with a part of a message after its first byte, where
+// io.EOF is not a clean end.
+func readRest(r io.Reader, b []byte) error {
+	_, err := io.ReadFull(r, b)
+	if errors.Is(err, io.EOF) {
+		return io.ErrUnexpectedEOF
+	}
+	return err
+}
+
+// ReadMessage reads a message that a client or ctl wrote, and returns its
+// bytes and its values: a request's are its method and its parameters, a
+// fault's its code and its message.
+func ReadMessage(r io.Reader) ([]byte, []Value, error) {
+	var msg bytes.Buffer
+	r = io.TeeReader(r, &msg)
+	_, n, _, err := readHeader(r)
+	if err != nil {
+		return nil, nil, err
+	}
+	if n > maxReply {
+		return nil, nil, fmt.Errorf("%w: %d bytes, more than %d", ErrReplyTooLarge, n, maxReply)
+	}
+	body := make([]byte, n)
+	if err := readRest(r, body); err != nil {
+		return nil, nil, err
+	}
+	vals, err := decodeBody(body)
+	return msg.Bytes(), vals, err
 }
 
 // decodeReply returns the values of a reply body, or a *Fault.
