@@ -1483,6 +1483,10 @@ to the same machine.*
    dra-voip-plan reenroll -realm <realm> -ip <localIP> -node <node> -machine-uuid <UUID> -incarnation <n>
    ```
 
+   If the record's last owner is another machine, that machine must be fenced: add
+   `-fencing-ref` with the reference of its fencing, the one given to the transfer that
+   replaced it. *Not yet run from this guide.*
+
 2. Repeat each retirement since the snapshot of a block that the record lists, as in
    [Retiring a block](#retiring-a-block). Then repeat each `release-range` since the snapshot,
    as in [Moving media ports](#moving-media-ports-of-a-shared-public-address), once

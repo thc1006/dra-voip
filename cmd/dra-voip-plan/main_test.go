@@ -216,6 +216,25 @@ func TestMainReenroll(t *testing.T) {
 	}
 }
 
+// On another machine than the last owner's, the record keeps the fencing
+// reference.
+func TestMainReenrollFencingRef(t *testing.T) {
+	c := &fakeClient{created: []*plan.Record{{Name: "lab.10.77.0.11",
+		Owners: []plan.Owner{{MachineUUID: "another", NodeName: "w2", Incarnation: 1, Reason: "enroll"}}}}}
+	connect(t, c)
+	var stdout, stderr bytes.Buffer
+	args := []string{"reenroll", "-realm", "lab", "-ip", "10.77.0.11", "-node", "w1", "-machine-uuid", machine, "-incarnation", "3"}
+	if rc := Main(args, &stdout, &stderr); rc != 1 || !strings.Contains(stderr.String(), "needs the reference") || len(c.updated) != 0 {
+		t.Errorf("no -fencing-ref: exit %d, stderr %q, %d updates", rc, stderr.String(), len(c.updated))
+	}
+	if rc := Main(append(args, "-fencing-ref", "case-1"), &stdout, &stderr); rc != 0 || len(c.updated) != 1 {
+		t.Fatalf("exit %d, stderr %q, %d updates", rc, stderr.String(), len(c.updated))
+	}
+	if o := c.updated[0].Owners[1]; o.FencingRef != "case-1" {
+		t.Errorf("owner %+v, want the fencing reference case-1", o)
+	}
+}
+
 func TestMainRetireAndAck(t *testing.T) {
 	c := &fakeClient{created: []*plan.Record{{Name: "lab.10.77.0.11", ConflictAck: 1, Blocks: []v1alpha1.BlockEntry{{Name: "ep-1"}}}}}
 	connect(t, c)

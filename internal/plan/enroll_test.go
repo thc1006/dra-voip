@@ -423,7 +423,36 @@ func enrolled(c *fakeClient, conflicts int64) {
 }
 
 func reported(uuid, node string, inc int64) ReenrollOptions {
-	return ReenrollOptions{Realm: "lab", LocalIP: "10.77.0.11", Node: node, MachineUUID: uuid, Incarnation: inc}
+	return ReenrollOptions{Realm: "lab", LocalIP: "10.77.0.11", Node: node, MachineUUID: uuid, Incarnation: inc, FencingRef: "t-2"}
+}
+
+// A reenroll takes a record from another machine only with the reference of
+// that machine's fencing, and names the machine otherwise.
+func TestReenrollNeedsFencingRef(t *testing.T) {
+	for _, tc := range []struct {
+		name, uuid, node, ref string
+		ok                    bool
+	}{
+		{"another machine", uuidA, "w1", "", false},
+		{"another machine on the same node", uuidA, "w2", "", false},
+		{"another machine, fenced", uuidA, "w1", "t-2", true},
+		{"the same machine", uuidB, "w2", "", true},
+	} {
+		c := newFake()
+		c.system = map[string]string{tc.node: tc.uuid}
+		enrolled(c, 3)
+		o := reported(tc.uuid, tc.node, 5)
+		o.FencingRef = tc.ref
+		c.report(o)
+		_, err := Reenroll(t.Context(), c, o)
+		r := c.records[eo]
+		if (err == nil) != tc.ok || (c.updates == 1) != tc.ok || tc.ok && r.Owners[2].FencingRef != tc.ref {
+			t.Errorf("%s: %v, %d updates, owners %+v; want ok %t", tc.name, err, c.updates, r.Owners, tc.ok)
+		}
+		if want := "node w2 (machine " + uuidB + ", incarnation 2)"; !tc.ok && (err == nil || !strings.Contains(err.Error(), want) || r.ConflictAck != 1) {
+			t.Errorf("%s: %v, conflictAck %d; want an error with %q and 1", tc.name, err, r.ConflictAck, want)
+		}
+	}
 }
 
 func TestReenrollWritesConflictAck(t *testing.T) {
@@ -460,7 +489,7 @@ func TestReenrollWritesConflictAck(t *testing.T) {
 			t.Errorf("%s: at %q", tc.name, got.At)
 		}
 		got.At = ""
-		want := Owner{MachineUUID: tc.o.MachineUUID, NodeName: tc.o.Node, Incarnation: tc.o.Incarnation, Reason: "reenroll"}
+		want := Owner{MachineUUID: tc.o.MachineUUID, NodeName: tc.o.Node, Incarnation: tc.o.Incarnation, Reason: "reenroll", FencingRef: "t-2"}
 		if !reflect.DeepEqual(got, want) || r.ConflictAck != 3 || r.Conflicts != 3 {
 			t.Errorf("%s: owner %+v, conflictAck %d of %d", tc.name, got, r.ConflictAck, r.Conflicts)
 		}
@@ -583,7 +612,7 @@ func TestReenrollRefusesFreshEnroll(t *testing.T) {
 // enroll, reenroll and transfer return the error of a failed check or
 // write, and write no owner.
 func TestOwnerCallFails(t *testing.T) {
-	o := ReenrollOptions{Realm: "lab", LocalIP: "10.77.0.11", Node: "worker-b", MachineUUID: uuidB, Incarnation: 2}
+	o := ReenrollOptions{Realm: "lab", LocalIP: "10.77.0.11", Node: "worker-b", MachineUUID: uuidB, Incarnation: 2, FencingRef: fencing}
 	again := EnrollOptions{Realm: o.Realm, LocalIP: o.LocalIP, Node: o.Node, MachineUUID: o.MachineUUID, Incarnation: o.Incarnation}
 	first := again
 	first.Incarnation, first.Statement = 0, "a new address"

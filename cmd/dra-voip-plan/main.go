@@ -44,7 +44,8 @@ const usage = `usage: dra-voip-plan enroll -realm REALM -ip IP -node NODE
            -machine-uuid-from virsh|file -source DOMAIN|FILE
            -statement TEXT|-incarnation N [-kubeconfig FILE]
        dra-voip-plan reenroll -realm REALM -ip IP -node NODE
-           -machine-uuid UUID -incarnation N [-kubeconfig FILE]
+           -machine-uuid UUID -incarnation N [-fencing-ref REF]
+           [-kubeconfig FILE]
        dra-voip-plan preflight -exec podman|ssh
            [-inventory FILE [-node-metrics-port N]] [-kubeconfig FILE]
        dra-voip-plan postinstall-check -exec podman|ssh
@@ -77,8 +78,9 @@ reports gone in such an Event, and names the incarnation.
 reenroll appends an owner to the record REALM.IP: NODE, with the machine UUID
 and incarnation that the node reports in its log and in a ReenrollNeeded Event
 on its Node. It checks that the UUID is the Node's systemUUID and that the
-node sent such an Event with these values. The same write acknowledges the
-record's conflicts; run again, it appends nothing.
+node sent such an Event with these values. When the record's last owner is
+another machine, REF names the record of that one's fencing. The same write
+acknowledges the record's conflicts; run again, it appends nothing.
 
 preflight checks a cluster before dra-voip is installed or upgraded, running
 a copy of itself on each node: with podman exec in the kind node container,
@@ -385,6 +387,7 @@ func reenroll(ctx context.Context, args []string, stdout io.Writer) error {
 	f.StringVar(&o.LocalIP, "ip", "", "")
 	f.StringVar(&o.Node, "node", "", "")
 	f.StringVar(&o.MachineUUID, "machine-uuid", "", "")
+	f.StringVar(&o.FencingRef, "fencing-ref", "", optional)
 	f.Int64Var(&o.Incarnation, "incarnation", 0, "")
 	kubeconfig := f.String("kubeconfig", "", optional)
 	if err := parse(f, args); err != nil {
