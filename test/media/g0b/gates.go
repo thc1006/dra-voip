@@ -148,6 +148,7 @@ func hostGates(ctx context.Context, d Deps) (h HostFacts, ran, why []string) {
 		err = fmt.Errorf("ip_forward is %d, the build read %d; want 1", fwd, d.Build.Forwarding[0].Value)
 	}
 	take("ip-forward", err, "")
+	take("thp-defrag", lab.CheckTHPDefrag(hostRoot), "")
 	base, ok := d.buildHost()
 	h.Kernel, err = lab.ReadKernelState(hostRoot)
 	if err == nil && !ok {

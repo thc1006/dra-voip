@@ -76,7 +76,7 @@ func (o *fakeOps) startMonitors(context.Context, RunContext) (monitorSet, error)
 }
 
 func (o *fakeOps) preRun(context.Context, RunContext) (GateResult, error) {
-	g := GateResult{NotStarted: o.why["preRun"], Ran: slices.Clone(lab.GateNames[5:20]),
+	g := GateResult{NotStarted: o.why["preRun"], Ran: slices.Clone(lab.GateNames[5:21]),
 		ConvergenceSeconds: map[string]float64{"ua-1": 1, "ua-2": 2}}
 	if len(g.NotStarted) == 0 {
 		g.Ran = append(g.Ran, lab.ConvergenceGate)

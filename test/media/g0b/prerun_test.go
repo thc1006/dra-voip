@@ -40,7 +40,7 @@ func TestPreRunGatesPass(t *testing.T) {
 	if err != nil || len(g.NotStarted) > 0 {
 		t.Fatalf("a healthy lab: %q, %v", g.NotStarted, err)
 	}
-	for _, gate := range lab.GateNames[5:21] {
+	for _, gate := range lab.GateNames[5:22] {
 		if !slices.Contains(g.Ran, gate) {
 			t.Errorf("gate %s did not run", gate)
 		}

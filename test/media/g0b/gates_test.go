@@ -35,7 +35,7 @@ func TestHostGatesPass(t *testing.T) {
 		t.Fatalf("a healthy host: %q", why)
 	}
 	want := []string{"bridge-netfilter", "lab-table", "lab-table-counter", "lab-table-clean", "libvirt-tables", "ip-forward",
-		"kernel-taint", "kernel-release", "libvirt-version", "host-memory"}
+		"thp-defrag", "kernel-taint", "kernel-release", "libvirt-version", "host-memory"}
 	if !slices.Equal(ran, want) {
 		t.Errorf("ran %q, want %q", ran, want)
 	}
@@ -71,6 +71,8 @@ func TestHostGatesDrift(t *testing.T) {
 			answer: answerTo("virsh -c qemu:///system version", "Using library: libvirt 11.4.0\nRunning hypervisor: QEMU 10.0.13\n")},
 		{want: "precondition/host-memory: MemAvailable 4194303 KiB", files: map[string]string{"proc/meminfo": "MemAvailable: 4194303 kB"}},
 		{want: "precondition/ip-forward: ip_forward is 0", files: map[string]string{"proc/sys/net/ipv4/ip_forward": "0"}},
+		{want: "precondition/thp-defrag: /sys/kernel/mm/transparent_hugepage/defrag is \"always defer defer+madvise [madvise] never\"",
+			files: map[string]string{"sys/kernel/mm/transparent_hugepage/defrag": "always defer defer+madvise [madvise] never"}},
 		{want: "precondition/lab-table-counter: ", answer: func(where string, argv []string) (string, error, bool) {
 			return "", errors.New("ssh: lost"), where == "ua-1"
 		}},

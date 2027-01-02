@@ -72,6 +72,7 @@ func hostFiles() fstest.MapFS {
 		"proc/stat":    "cpu  1 2 3 4 5 6 7 8 0 0\ncpu0 1 2 3 4 5 6 7 8 0 0",
 		"proc/cpuinfo": "flags\t\t: fpu constant_tsc",
 		"sys/devices/system/clocksource/clocksource0/current_clocksource": "tsc",
+		"sys/kernel/mm/transparent_hugepage/defrag":                       "always [defer] defer+madvise madvise never",
 	} {
 		f[name] = &fstest.MapFile{Data: []byte(v + "\n")}
 	}
