@@ -276,7 +276,7 @@ func auditSummary(a g1.Attempt, dir string, check []byte) (g1.Summary, error) {
 
 // oneBuild fails unless all runs of c in the evidence are of commit, or of
 // the first run's when it is empty, and each variant had the same images in
-// every attempt. Two variants may differ in their images.
+// every attempt, each with an ID. Two variants may differ in their images.
 func oneBuild(c g3.Case, commit runjson.Commit, evidence []string) error {
 	images := map[string][]string{} // by variant, in the first attempt
 	for n, dir := range evidence {
@@ -297,7 +297,13 @@ func oneBuild(c g3.Case, commit runjson.Commit, evidence []string) error {
 			}
 			var ids []string
 			for _, i := range r.Build.Images {
-				ids = append(ids, fmt.Sprintf("%s %s", i.Name, i.ID))
+				if i.ID == "" {
+					return fmt.Errorf("%s has the image %q without an ID", vdir, i.Name)
+				}
+				ids = append(ids, fmt.Sprintf("%s %s %s", i.Name, i.Ref, i.ID))
+			}
+			if len(ids) == 0 {
+				return fmt.Errorf("%s lists no image", vdir)
 			}
 			slices.Sort(ids)
 			if n == 0 {
