@@ -60,14 +60,15 @@ bin_sums=([v4.3.3]=$FAKE_BIN4 [v3.22.2]=$FAKE_BIN3)
 main "$@"
 DRIVER
 
-# run [VAR=VALUE...]: runs the script on DIR with every sum matching unless
-# overridden, as in "run FAKE_TGZ4=0".
+# run [VAR=VALUE...]: runs the script with $opts on DIR with every sum
+# matching unless overridden, as in "run FAKE_TGZ4=0".
+opts=()
 run() {
   rm -f "$tmp/fetch.log"
   rc=0
   env SCRIPT="$script" FAKE="$tmp/fake" FAKE_LOG="$tmp/fetch.log" FAKE_HOST=Linux/x86_64 \
     FAKE_REL4="$tgz4" FAKE_REL3="$tgz3" FAKE_TGZ4="$tgz4" FAKE_TGZ3="$tgz3" FAKE_BIN4="$bin4" FAKE_BIN3="$bin3" \
-    "$@" bash "$tmp/driver.sh" "$dir" >"$tmp/out" 2>"$tmp/err" || rc=$?
+    "$@" bash "$tmp/driver.sh" "${opts[@]}" "$dir" >"$tmp/out" 2>"$tmp/err" || rc=$?
   out=$(<"$tmp/out") err=$(<"$tmp/err")
 }
 # detail: what check prints under a fail.
@@ -113,6 +114,13 @@ check "match prints the directory" test "$out" == "$dir"
 run
 check "installed binaries are reused" test "$rc" -eq 0
 check "reuse downloads nothing" fetches 0
+
+opts=(-bin)
+run
+opts=()
+check "-bin prints the first version's helm" test "$rc" -eq 0 -a "$out" == "$dir/v4.3.3/helm"
+copies=$(cd "$hack/.." && grep -rlF --include='*.sh' --include='*.yml' --exclude='fetch-helm*.sh' v4.3.3 hack test .github) || true
+check "no other script or workflow names that version: $copies" test -z "$copies"
 
 echo changed >"$dir/v3.22.2/helm"
 run

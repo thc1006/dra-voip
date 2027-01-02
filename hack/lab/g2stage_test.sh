@@ -53,10 +53,10 @@ sed -e "s/^kv_sha256=.*/kv_sha256=$(sum chart)/" -e "s/^metallb_sha256=.*/metall
   "$root/deployments/baselines/pins.sh" >"$C/deployments/baselines/pins.sh"
 cat >"$C/hack/fetch-helm.sh" <<'SH'
 #!/bin/bash
-mkdir -p _output/helm/v4.3.3
-printf '%s\n' '#!/bin/bash' 'echo "${CHART:-chart}" >"${!#}/kubevoip-0.6.8.tgz"' >_output/helm/v4.3.3/helm
-chmod +x _output/helm/v4.3.3/helm
-echo _output/helm
+mkdir -p _output/helm
+printf '%s\n' '#!/bin/bash' 'echo "${CHART:-chart}" >"${!#}/kubevoip-0.6.8.tgz"' >_output/helm/helm
+chmod +x _output/helm/helm
+echo _output/helm/helm
 SH
 chmod +x "$C/hack/build-images.sh" "$C/hack/fetch-helm.sh"
 # podman save writes the image's name, build keeps the Containerfile, and

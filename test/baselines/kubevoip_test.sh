@@ -61,7 +61,7 @@ manifest='  image: quay.io/metallb/controller:v0.16.2
 sum() { local s; s=$(sha256sum <<<"$1"); echo "${s%% *}"; }
 
 r=$tmp/root
-mkdir -p "$r"/hack/{demo,kind,lab} "$r/test/baselines" "$r/bin/v4.3.3" "$tmp/bin" "$tmp/out"
+mkdir -p "$r"/hack/{demo,kind,lab} "$r/test/baselines" "$r/bin" "$tmp/bin" "$tmp/out"
 cp "$src/hack/demo/demo.sh" "$r/hack/demo/"
 cp "$src/hack/lab/previous-logs.sh" "$r/hack/lab/"
 cp "$src/hack/keep.sh" "$r/hack/"
@@ -73,8 +73,8 @@ fake "$r" hack/kind/cluster.sh '[[ $1 != create ]] || { mkdir -p "$3" && : >"$3/
 fake "$r" hack/kind/build-node-image.sh 'mkdir -p "$1" && echo "{}" >"$1/node-image.json"'
 fake "$r" hack/build-images.sh 'mkdir -p "${0%/hack/*}/_output/images"
 for i; do echo "{\"imageID\": \"id1\"}" >"${0%/hack/*}/_output/images/$i.json"; done'
-fake "$r" hack/fetch-helm.sh 'echo "${0%/hack/*}/bin"'
-fake "$r/bin/v4.3.3" helm 'if [[ $1 == pull ]]; then
+fake "$r" hack/fetch-helm.sh 'echo "${0%/hack/*}/bin/helm"'
+fake "$r/bin" helm 'if [[ $1 == pull ]]; then
   c=chart
   [[ $FAKE_FAIL != chart ]] || c=other
   echo "$c" >"${*: -1}/kubevoip-0.6.8.tgz"
@@ -317,7 +317,7 @@ check "kubevoip calls through the live Pod beside one being deleted" logged go "
 rm -rf "$tmp/log" "$tmp/out"
 mkdir "$tmp/log"
 PATH=$tmp/bin:$PATH bash -c '. "$1" "$2" && helm=$3 && kubevoip' kubevoip "$r/test/baselines/kubevoip.sh" "$tmp/out" \
-  "$r/bin/v4.3.3/helm" >/dev/null 2>"$tmp/err" && rc=0 || rc=$?
+  "$r/bin/helm" >/dev/null 2>"$tmp/err" && rc=0 || rc=$?
 err=$(<"$tmp/err")
 check "kubevoip installs KubeVoIP without MetalLB" logged helm "install kubevoip $tmp/out/upstream/kubevoip-0.6.8.tgz"
 

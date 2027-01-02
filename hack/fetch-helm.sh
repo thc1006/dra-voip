@@ -14,10 +14,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Usage: hack/fetch-helm.sh [DIR]
+# Usage: hack/fetch-helm.sh [-bin] [DIR]
 #
 # Puts the Helm releases the tests use into DIR/VERSION/helm, DIR being
-# _output/helm by default, and prints DIR. The chart tests render with
+# _output/helm by default, and prints DIR or, with -bin, the path of the
+# first release's helm, which the scripts run. The chart tests render with
 # v4.3.3 and compare with v3.22.2; no test uses the helm on PATH. A
 # download must match both the sha256 pinned below and the release's
 # .sha256sum file. Binaries already in DIR are kept while they match, and
@@ -117,13 +118,15 @@ main() {
     echo "fetch-helm.sh: official binaries for linux amd64 only, not $(host)" >&2
     exit 1
   fi
-  local dir=${1:-$root/_output/helm} v
+  local bin='' dir v
+  if [[ ${1:-} == -bin ]]; then bin=1 && shift; fi
+  dir=${1:-$root/_output/helm}
   for v in "${versions[@]}"; do
     if [[ ! -f $dir/$v/helm || $(sha256 "$dir/$v/helm") != "${bin_sums[$v]}" ]]; then
       install "$dir" "$v"
     fi
   done
-  echo "$dir"
+  echo "$dir${bin:+/${versions[0]}/helm}"
 }
 
 # Sourcing defines the functions only, for hack/fetch-helm_test.sh.

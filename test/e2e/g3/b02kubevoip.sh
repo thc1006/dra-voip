@@ -66,7 +66,7 @@ expansion() {
 
 start_cluster "$rtpengine" "$pjsua"
 subnet=$(kind_subnet)
-helm=$("$root/hack/fetch-helm.sh")/v4.3.3/helm
+helm=$("$root/hack/fetch-helm.sh" -bin)
 step "MetalLB"
 metallb
 step "KubeVoIP"

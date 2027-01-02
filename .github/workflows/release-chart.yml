@@ -66,14 +66,16 @@ jobs:
         timeout-minutes: 5
         run: hack/fetch-helm.sh
       - name: Package the chart
-        run: HELM=_output/helm/v4.3.3/helm hack/release/package-chart.sh "${TAG#chart/}" "$OUT/images.txt" "$OUT/chart"
+        run: |
+          helm=$(hack/fetch-helm.sh -bin)
+          HELM=$helm hack/release/package-chart.sh "${TAG#chart/}" "$OUT/images.txt" "$OUT/chart"
       - name: Push the chart
         id: push
         env:
           ACTOR: ${{ github.actor }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          helm=_output/helm/v4.3.3/helm
+          helm=$(hack/fetch-helm.sh -bin)
           "$helm" registry login --username "$ACTOR" --password-stdin ghcr.io <<<"$GH_TOKEN"
           "$helm" push "$OUT/chart/dra-voip-${TAG#chart/}.tgz" "oci://ghcr.io/$GITHUB_REPOSITORY/charts" 2>&1 |
             tee "$RUNNER_TEMP/push.log"
