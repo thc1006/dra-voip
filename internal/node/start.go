@@ -81,7 +81,8 @@ func runFile(runDir, path string) string { return filepath.Join(runDir, filepath
 // recovered. An existing state.db is verified first, after the commit the
 // marker in runDir names is settled: a corrupt one is archived, and the
 // new database in its place, which marks the archive, opened. Any other
-// verdict but a usable database stops the start, and leaves the marker.
+// verdict but a usable database stops the start, and leaves the marker. A
+// commit of unknown outcome gets its marker before the locks are released.
 // v is verify's, also when the start stops, with the note of a lost
 // commit that a start of this boot left: the next commit writes over the
 // meta page that showed the loss.
@@ -110,12 +111,25 @@ func openState(ctx context.Context, dir, runDir string, acquire func(path string
 		db, err = state.OpenDB(path)
 	}
 	if err != nil {
-		return nil, nil, v, errors.Join(err, lock.Close())
+		noteCommit(runDir, bootID, err)
+		return nil, nil, v, errors.Join(err, closeLock(lock))
 	}
 	if err := os.Remove(runFile(runDir, state.CommitErrorPath)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, nil, v, errors.Join(err, db.Close(), lock.Close())
 	}
 	return lock, db, v, nil
+}
+
+// noteCommit writes the marker in runDir of the commit in err, if that may
+// have happened, for the next start in the boot to settle (design L403).
+func noteCommit(runDir, bootID string, err error) {
+	ce, ok := errors.AsType[*state.CommitError](err)
+	if !ok || !ce.Unknown {
+		return
+	}
+	if err := state.NoteCommitError(runFile(runDir, state.CommitErrorPath), bootID, ce, time.Now()); err != nil {
+		slog.Error("commit error marker not written", "err", err)
+	}
 }
 
 // verify recovers dir after a crash, then verifies its state.db, or makes
