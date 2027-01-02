@@ -17,19 +17,15 @@ after old RTP comes again, and after the gateway was killed and restarted."""
 import argparse
 import json
 import select
-import subprocess
 import time
 from pathlib import Path
 
 from demo import require
-from loopback import LOUD, QUIET, Lab, check_stream, rtp, write_wav
+from loopback import LOUD, QUIET, Lab, grade, rtp
 
 
 def turns(binary, out):
     """Two turns, and the caller's packets between them again."""
-    plan = dict(turns=[dict(start=0, end=4800, expect="odd", frames=30),
-                       dict(start=4800, end=9600, expect="even", frames=30)])
-    (out / "plan.json").write_text(json.dumps(plan))
     speech = rtp([LOUD] * 3 + [QUIET] * 10)
     with Lab() as lab, lab.gateway(binary, "-live", "-two-tones", "-budget", "1s") as gateway:
         to = lab.call()
@@ -45,16 +41,10 @@ def turns(binary, out):
         lab.silent(.15)
         events = lab.bye(to, gateway)
     packets = [p for _, p in lab.packets]
-    check_stream(packets, (0, 30))
-    # In order of arrival, without the time between the turns.
-    write_wav(out / "call.wav", [p[12:] for p in packets])
-    graded = subprocess.run([binary / "voice-receiver", "-plan", out / "plan.json", "-wav", out / "call.wav"],
-                            stdout=subprocess.PIPE, timeout=10)
-    (out / "report.json").write_bytes(graded.stdout)
-    require(graded.returncode == 0, "the receiver heard something else, see report.json")
+    report = grade(binary, out, packets, [("odd", 30), ("even", 30)])
     kinds = [(e["Kind"], e["Action"]["Turn"]) for e in events if e["Kind"] in ("start", "fallback", "interrupt", "hangup")]
     require(kinds == [("start", 1), ("interrupt", 1), ("start", 2), ("hangup", 2)], kinds)
-    return dict(packets=len(packets), frames=json.loads(graded.stdout)["frames"])
+    return dict(packets=len(packets), frames=report["frames"])
 
 
 def restart(binary, out):
