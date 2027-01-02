@@ -203,10 +203,19 @@ fault_kamailio_restart() {
   # shellcheck disable=SC2016 # the node's shell expands it
   "$runtime" exec "$name-control-plane" sh -c 'crictl stop --timeout 10 "$(crictl ps -q --name "^kamailio$")"'
 }
+# retire NODE BLOCK retires BLOCK of NODE if it is Quarantined.
+retire() {
+  local record
+  quarantined "$1" "$2" >/dev/null || return 0
+  record=$(record_of "$2")
+  plan retire -record "$record" -block "$2" -witness-source kamailio || stuck "retire of $2 failed"
+  try 60 "Retired block $2" retired "$record" "$2"
+}
+
 # heal_kamailio_restart replaces every relay and its block, which no
 # evidence of the new Kamailio can free.
 heal_kamailio_restart() {
-  local old=("${live[@]}") r node block record
+  local old=("${live[@]}") r node block
   try 120 "Kamailio that is open again" reopened
   try 60 "read-back of every set" acked
   for r in "${old[@]}"; do
@@ -218,10 +227,7 @@ heal_kamailio_restart() {
   gone
   for r in "${old[@]}"; do
     read -r _ _ _ node block <<<"$r"
-    quarantined "$node" "$block" >/dev/null || continue
-    record=$(record_of "$block")
-    plan retire -record "$record" -block "$block" -witness-source kamailio || stuck "retire of $block failed"
-    try 60 "Retired block $block" retired "$record" "$block"
+    retire "$node" "$block"
   done
 }
 
@@ -297,7 +303,40 @@ heal_api_pause() {
   try 60 "fence to the leader's term" fenced
 }
 
-# place PAIR SECONDS SETTLED has pair PAIR of the UAs call in the background.
+# fault_ua_lost has a callee end in its call without a BYE, after the calls
+# that may use its address.
+fault_ua_lost() {
+  placed
+  place $((RANDOM % 3)) 10 true -lose-callee
+  lost=$(printf %03d "$calls")
+  placed
+}
+# carrier CALL prints which of live's relays has CALL in its log.
+carrier() {
+  local i id uid
+  id=$(sed -n '/^Call-ID: /{s///;s/\r$//;p;q}' "$out/calls/$1"/*/out/pjsua.log)
+  [[ -n $id ]] || return 1
+  for i in "${!live[@]}"; do
+    read -r _ _ uid _ <<<"${live[i]}"
+    if grep -qF "$id" "$out/relays/$uid.log"; then echo "$i" && return; fi
+  done
+  return 1
+}
+# heal_ua_lost replaces the relay that carried the call and its block, which
+# gets no evidence that the callee stopped.
+heal_ua_lost() {
+  local i node block
+  i=$(carrier "$lost") || { stuck "no relay has call $lost in its log"; return 0; }
+  read -r _ _ _ node block <<<"${live[i]}"
+  add_block "$node"
+  start "$node"
+  end drain "$i"
+  gone
+  retire "$node" "$block"
+}
+
+# place PAIR SECONDS SETTLED [-lose-callee] has pair PAIR of the UAs call in
+# the background.
 pairs=(path new third) hosts=("221 222" "223 224" "225 226") uas=("ua-a ua-b" "ua-c ua-d" "ua-e ua-f")
 place() {
   local d caller callee host1 host2
@@ -312,11 +351,11 @@ place() {
     # A run that stops early ends the call, which then removes its UAs.
     trap 'kill "$path"; wait "$path"; exit 143' TERM
     "$bin/g2-path" call -network "$name" -subnet "$subnet" -kamailio "$cp_ip" -uas 6 -call "${pairs[$1]}" -duration "$2s" \
-      -out "$d" >"$out/summary/call-$calls.log" 2>&1 &
+      "${@:4}" -out "$d" >"$out/summary/call-$calls.log" 2>&1 &
     path=$! rc=0
     wait "$path" || rc=$?
-    jq -n --arg r "$caller" --arg e "$callee" --argjson s "$2" --argjson t "$3" --arg f "$fault" --argjson x "$rc" \
-      '{caller: $r, callee: $e, seconds: $s, settled: $t, fault: $f, exit: $x}' >"$d/call.json"
+    jq -n --arg r "$caller" --arg e "$callee" --argjson s "$2" --argjson t "$3" --arg f "$fault" --argjson x "$rc" --argjson l "$(($# > 3))" \
+      '{caller: $r, callee: $e, seconds: $s, settled: $t, lost: ($l == 1), fault: $f, exit: $x}' >"$d/call.json"
   ) &
   placing+=("$!")
 }
@@ -325,6 +364,7 @@ place_some() {
   for ((i = 0; i < n; i++)); do place "$i" $((15 + RANDOM % 26)) false; done
 }
 placed() {
+  ((${#placing[@]})) || return 0 # wait alone waits for the watchers too
   wait "${placing[@]}" || true
   placing=()
 }
@@ -461,7 +501,7 @@ done
 relays=()
 
 RANDOM=$DEMO_SEED
-faults=(pod-delete pod-evict node-drain kamailio-restart agent-restart controller-restart block-add api-pause)
+faults=(pod-delete pod-evict node-drain kamailio-restart agent-restart controller-restart block-add api-pause ua-lost)
 end=$((SECONDS + soak))
 while ((SECONDS < end)); do
   for ((i = ${#faults[@]} - 1; i > 0; i--)); do

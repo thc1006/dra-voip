@@ -145,8 +145,16 @@ EOF2
   cat >"$T/$1/bin/g2-path" <<'EOF2'
 #!/bin/bash
 echo "$*" >>"$S/placed"
+[[ " $* " != *" -lose-callee "* ]] || lose=1
 while [[ $1 != -out ]]; do shift; done
 mkdir -p "$2"
+if [[ -n ${lose:-} ]]; then # the last relay that has not ended carries the call, and its block is lost
+  for f in "$S"/relay/*; do [[ -e $S/ended/${f##*/} ]] || r=${f##*/}; done
+  mkdir -p "$2/ua-x/out"
+  printf 'Call-ID: lost-%s\r\n' "${2##*/}" >"$2/ua-x/out/pjsua.log"
+  echo "offer lost-${2##*/}" >>"$S/out/relays/uid-$r.log"
+  echo "$r" | tee -a "$S/old" >>"$S/carried"
+fi
 if [[ -e $S/hold ]]; then
   trap 'echo "${2##*/}" >>"$S/removed"; exit 1' TERM
   touch "$S/held-${2##*/}"
@@ -181,6 +189,13 @@ awk '$1 !~ /^[0-9]+[.][0-9]+$/ {bad = 1} $4 != "" {n++} END {exit bad || !n}' "$
 sampled=$(wc -l <"$T/a/out/disks.txt")
 /bin/sleep 0.2
 [[ $(wc -l <"$T/a/out/disks.txt") == "$sampled" ]] || fail "the disks are still sampled after the run"
+[[ -s $T/a/carried ]] || fail "no call lost its callee"
+while read -r r; do
+  read -r _ _ block <"$T/a/relay/$r"
+  # The fake has two records with each block, so the command takes two lines.
+  grep -q -- " -block $block -witness-source kamailio\$" "$T/a/calls" || fail "block $block of $r, whose call lost its callee, was not retired"
+done <"$T/a/carried"
+[[ $(jq -s 'map(select(.lost)) | length' "$T/a"/out/calls/*/call.json) == "$(wc -l <"$T/a/carried")" ]] || fail "call.json does not say which calls lost their callee"
 jq -se 'length > 0 and all(.claimUID != "" and .stale != "")' "$T/a/out/stale.jsonl" >/dev/null || fail "no stale query"
 soak d 7 NEVER=relay-1
 grep -q 'no Ended RelayEpoch of relay-1 within 300 s' "$T/d/out/stuck.txt" || fail "a wait that ran out is not in stuck.txt"
