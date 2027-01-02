@@ -110,17 +110,7 @@ func (n *Node) prepare(ctx context.Context, c *resourceapi.ResourceClaim) (kubel
 		return kubeletplugin.Device{}, err
 	}
 	r := c.Status.Allocation.Devices.Results[0]
-	done, err := n.replay(ctx, uid, r.Device)
-	if errors.Is(err, errNotShown) {
-		// Rows that isolate do so at once, as after a commit.
-		isolated, ierr := n.isolateStale(ctx)
-		switch {
-		case ierr != nil:
-			err = ierr
-		case isolated:
-			err = fmt.Errorf("claim %s: block %s is Quarantined", uid, r.Device)
-		}
-	}
+	done, err := n.replayOrIsolate(ctx, uid, r.Device)
 	if err != nil {
 		return kubeletplugin.Device{}, err
 	}
@@ -159,6 +149,22 @@ func (n *Node) prepare(ctx context.Context, c *resourceapi.ResourceClaim) (kubel
 	}
 	return kubeletplugin.Device{Requests: []string{r.Request}, PoolName: r.Pool, DeviceName: r.Device,
 		CDIDeviceIDs: []string{files.CDIID(uid)}}, nil
+}
+
+// replayOrIsolate is replay, and isolates at once, on a row that calls for
+// it, if the record does not show the grant's CAS.
+func (n *Node) replayOrIsolate(ctx context.Context, uid, block string) (bool, error) {
+	done, err := n.replay(ctx, uid, block)
+	if !errors.Is(err, errNotShown) {
+		return done, err
+	}
+	switch isolated, ierr := n.isolateStale(ctx); {
+	case ierr != nil:
+		return false, ierr
+	case isolated:
+		return false, fmt.Errorf("claim %s: block %s is Quarantined", uid, block)
+	}
+	return false, err
 }
 
 // replay is item 1 of Prepare (design L237 to L239): a claim that holds

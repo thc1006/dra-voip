@@ -30,6 +30,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
@@ -187,26 +188,37 @@ func TestBaselineAdmitPodChanged(t *testing.T) {
 	}
 }
 
-// The gate stays when the record shows, after the grant, that the node's
-// state is stale (row 13): the Pod's block is Quarantined.
+// The gate stays when the record shows, after the grant or before its
+// commit, that the node's state is stale: the Pod's block is Quarantined.
 func TestBaselineAdmitPodStale(t *testing.T) {
-	tn, block := baselineNode(t)
-	p := gatedPod(block)
-	if err := tn.preparePod(t.Context(), p); err != nil {
-		t.Fatal(err)
-	}
-	st := tn.api.eo.Status
-	st.Generation += 5
-	tn.api.put(st)
-	kube := fake.NewClientset(p)
-	if err := tn.admitPod(t.Context(), kube, p); err == nil || !strings.Contains(err.Error(), "is Quarantined") {
-		t.Errorf("admitPod = %v, want an error that the block is Quarantined", err)
-	}
-	if b, _ := tn.stored(t, block); b.State != "Quarantined" {
-		t.Errorf("block is %s, want Quarantined", b.State)
-	}
-	if n := gates(t, kube, p); n != 1 {
-		t.Errorf("%d gates, want the one left", n)
+	for _, open := range []bool{false, true} {
+		tn, block := baselineNode(t)
+		p := gatedPod(block)
+		if open {
+			tn.api.lostCAS = 1
+		}
+		if err := tn.preparePod(t.Context(), p); (err != nil) != open {
+			t.Fatalf("open %t: %v", open, err)
+		}
+		if open {
+			tn.confirmOpen(t)
+		}
+		st := tn.api.eo.Status
+		st.Generation += 5
+		if open {
+			st.TxnID = ids.TxnID{8}.String()
+		}
+		tn.api.put(st)
+		kube := fake.NewClientset(p)
+		if err := tn.admitPod(t.Context(), kube, p); err == nil || !strings.Contains(err.Error(), "is Quarantined") {
+			t.Errorf("open %t: admitPod = %v, want an error that the block is Quarantined", open, err)
+		}
+		if b, _ := tn.stored(t, block); b.State != "Quarantined" {
+			t.Errorf("open %t: block is %s, want Quarantined", open, b.State)
+		}
+		if n := gates(t, kube, p); n != 1 {
+			t.Errorf("open %t: %d gates, want the one left", open, n)
+		}
 	}
 }
 
