@@ -2513,19 +2513,36 @@ func TestRunOffersCooledBlock(t *testing.T) {
 	}
 }
 
-// A cooled block whose offer the API server refuses waits for the next
-// periodic round.
+// A cooled block whose offer the API server refuses, and one whose quiet
+// window ended with its counter unread, wait for the next periodic round.
 func TestRunLeavesEndedWait(t *testing.T) {
-	tn := newTestNode(t)
-	r := startWaiting(t, tn, func(b *state.BlockRecord) {
-		b.State, b.StateBoottime = "Cooling", tn.Boottime()-int64(CoolingTime)
-		tn.api.statusErrs = math.MaxInt
-	})
-	r.devices(t, 1)
-	rounds := r.count("get", "nodes")
-	time.Sleep(3 * time.Second)
-	if got := r.count("get", "nodes") - rounds; got > 1 || r.taint(t) != "Cooling" {
-		t.Errorf("%d rounds in the 3 s after the first publication, block %s; want 1 at most, Cooling", got, r.taint(t))
+	for _, c := range []struct {
+		state string
+		stay  func(tn *testNode, b *state.BlockRecord)
+	}{
+		{"Cooling", func(tn *testNode, b *state.BlockRecord) {
+			b.StateBoottime = tn.Boottime() - int64(CoolingTime)
+			tn.api.statusErrs = math.MaxInt
+		}},
+		{"Cleaning", func(tn *testNode, b *state.BlockRecord) {
+			b.StateBoottime = tn.Boottime() - int64(QuietWindow)
+			b.QuietBootID, b.QuietBoottime, b.QuietFloor = tn.BootID, b.StateBoottime, tn.Monotonic()
+			tn.Media = func(context.Context, string) (MediaCount, error) { return MediaCount{}, errors.New("no table") }
+		}},
+	} {
+		t.Run(c.state, func(t *testing.T) {
+			tn := newTestNode(t)
+			r := startWaiting(t, tn, func(b *state.BlockRecord) {
+				b.State = c.state
+				c.stay(tn, b)
+			})
+			r.devices(t, 1)
+			rounds := r.count("get", "nodes")
+			time.Sleep(3 * time.Second)
+			if got := r.count("get", "nodes") - rounds; got > 1 || r.taint(t) != c.state {
+				t.Errorf("%d rounds in the 3 s after the first publication, block %s; want 1 at most, %s", got, r.taint(t), c.state)
+			}
+		})
 	}
 }
 

@@ -332,30 +332,34 @@ const CleaningDeadline = 120 * time.Second
 // QuietWindow is the length of the quiet window (design L754).
 const QuietWindow = 10 * time.Second
 
-// waitLeft returns how much of b's Cooling is left at boot, and whether b is
-// in one of this boot. With a holder b waits for that one's Unprepare.
-func (n *Node) waitLeft(b state.BlockRecord, boot int64) (time.Duration, bool) {
-	if b.State != "Cooling" || b.StateBootID != n.BootID || b.ClaimUID != "" {
-		return 0, false
+// waitLeft returns how much of b's quiet window or Cooling is left at boot
+// and mono, CLOCK_BOOTTIME and CLOCK_MONOTONIC, and whether b is in one of
+// this boot. A Cooling block with a holder waits for that one's Unprepare.
+func (n *Node) waitLeft(b state.BlockRecord, boot, mono int64) (time.Duration, bool) {
+	switch {
+	case b.State == "Cleaning" && b.QuietBootID == n.BootID:
+		return max(QuietWindow-time.Duration(boot-b.QuietBoottime), time.Duration(b.QuietFloor-mono)), true
+	case b.State == "Cooling" && b.StateBootID == n.BootID && b.ClaimUID == "":
+		return CoolingTime - time.Duration(boot-b.StateBoottime), true
 	}
-	return CoolingTime - time.Duration(boot-b.StateBoottime), true
+	return 0, false
 }
 
-// nextWait returns how long until the first Cooling ends, of those that had
-// not ended when the last round began, at boot. That round tried the others,
-// and the periodic rounds try them again. It only times a round:
-// FinishCooling checks all the evidence again.
-func (n *Node) nextWait(boot int64) (next time.Duration, ok bool) {
+// nextWait returns how long until the first quiet window or Cooling ends,
+// of those that had not ended when the last round began, at boot and mono.
+// That round tried the others, and the periodic rounds try them again. It
+// only times a round: Clean and FinishCooling check all the evidence again.
+func (n *Node) nextWait(boot, mono int64) (next time.Duration, ok bool) {
 	var blocks []state.NamedBlock
 	err := n.Ledger.view(func(tx *ledgerTx) (err error) { blocks, err = tx.tx.Blocks(n.Record); return err })
 	if err != nil {
 		return 0, false
 	}
 	for _, b := range blocks {
-		if left, waits := n.waitLeft(b.BlockRecord, boot); !waits || left <= 0 {
+		if left, waits := n.waitLeft(b.BlockRecord, boot, mono); !waits || left <= 0 {
 			continue
 		}
-		left, _ := n.waitLeft(b.BlockRecord, n.Boottime())
+		left, _ := n.waitLeft(b.BlockRecord, n.Boottime(), n.Monotonic())
 		if !ok || left < next {
 			next, ok = left, true
 		}
