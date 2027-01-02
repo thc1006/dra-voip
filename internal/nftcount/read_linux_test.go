@@ -60,6 +60,13 @@ func msg(typ uint16, flags uint16, seq uint32, family uint8, attrs ...[]byte) []
 	return b
 }
 
+// nlmsg is a netlink message with body, for one that is too short.
+func nlmsg(typ uint16, seq uint32, body ...byte) []byte {
+	b := append(msg(typ, unix.NLM_F_MULTI, seq, 0)[:unix.NLMSG_HDRLEN], body...)
+	binary.NativeEndian.PutUint32(b, uint32(len(b)))
+	return b
+}
+
 const inet, ip = 1, 2 // NFPROTO_INET, NFPROTO_IPV4
 
 func done(seq uint32, code int32) []byte {
@@ -107,6 +114,10 @@ func TestParseReply(t *testing.T) {
 		"other type":          msg(unix.NLMSG_NOOP, 0, 5, 0),
 		"past the end":        named(5, inet, "media-a")[:20],
 		"malformed attribute": bad,
+		"short header":        done(5, 0)[:8],
+		"length 0":            make([]byte, unix.NLMSG_HDRLEN),
+		"short error code":    nlmsg(unix.NLMSG_DONE, 5, 0, 0),
+		"short nfgenmsg":      nlmsg(unix.NFNL_SUBSYS_NFTABLES<<8|unix.NFT_MSG_NEWOBJ, 5, inet),
 	} {
 		if _, err := parse(b, 5, unix.NFT_MSG_NEWOBJ, func(uint8, map[uint16][]byte) error { return nil }); err == nil {
 			t.Errorf("%s: no error", name)
@@ -127,21 +138,24 @@ type object struct {
 	typ, use       uint32
 	handle         uint64
 	packets, bytes uint64
-	noPackets      bool
+	without        string // the attribute left out
 }
 
 func (o object) msg(seq uint32) []byte {
-	data := nla(unix.NFTA_COUNTER_BYTES, be64(o.bytes))
-	if !o.noPackets {
-		data = append(data, nla(unix.NFTA_COUNTER_PACKETS, be64(o.packets))...)
+	attr := func(name string, typ uint16, data []byte) []byte {
+		if name == o.without {
+			return nil
+		}
+		return nla(typ, data)
 	}
-	data = append(data, nla(unix.NFTA_COUNTER_PAD, nil)...)
+	data := slices.Concat(attr("bytes", unix.NFTA_COUNTER_BYTES, be64(o.bytes)),
+		attr("packets", unix.NFTA_COUNTER_PACKETS, be64(o.packets)), nla(unix.NFTA_COUNTER_PAD, nil))
 	return msg(unix.NFNL_SUBSYS_NFTABLES<<8|unix.NFT_MSG_NEWOBJ, unix.NLM_F_MULTI, seq, o.family,
 		nla(unix.NFTA_OBJ_TABLE, cstr(o.table)),
 		nla(unix.NFTA_OBJ_NAME, cstr(o.name)),
-		nla(6, be64(o.handle)), // NFTA_OBJ_HANDLE
+		attr("handle", 6, be64(o.handle)), // NFTA_OBJ_HANDLE
 		nla(unix.NFTA_OBJ_TYPE, be32(o.typ)),
-		nla(unix.NFTA_OBJ_USE, be32(o.use)),
+		attr("use", unix.NFTA_OBJ_USE, be32(o.use)),
 		nla(unix.NLA_F_NESTED|unix.NFTA_OBJ_DATA, data))
 }
 
@@ -194,10 +208,12 @@ func TestParseCounterReply(t *testing.T) {
 		t.Error("two counters of one name")
 	}
 
-	noPackets := counter(inet, "dravoip", "media-a", 7, 1234)
-	noPackets.noPackets = true
-	if c, err := readCounters(t, "media-a", noPackets.msg(5)); err == nil {
-		t.Errorf("counter without packets: %+v", c)
+	for _, name := range []string{"packets", "bytes", "handle", "use"} {
+		part := counter(inet, "dravoip", "media-a", 7, 1234)
+		part.without = name
+		if c, err := readCounters(t, "media-a", part.msg(5)); err == nil {
+			t.Errorf("counter without %s: %+v", name, c)
+		}
 	}
 }
 
@@ -229,6 +245,10 @@ func TestParseTableReply(t *testing.T) {
 		t.Errorf("ip table: handle %d, %v", h, err)
 	}
 	if _, err := parseTables(table(inet, "dravoip", 0), 8, "dravoip", &h); err == nil {
+		t.Error("table with handle 0")
+	}
+	bare := msg(unix.NFNL_SUBSYS_NFTABLES<<8|unix.NFT_MSG_NEWTABLE, unix.NLM_F_MULTI, 8, inet, nla(unix.NFTA_TABLE_NAME, cstr("dravoip")))
+	if _, err := parseTables(bare, 8, "dravoip", &h); err == nil {
 		t.Error("table without a handle")
 	}
 }
@@ -240,9 +260,10 @@ type fakeConn struct {
 	trunc   bool
 	sender  uint32
 	err     error
+	sendErr error
 }
 
-func (c *fakeConn) send([]byte) error { return nil }
+func (c *fakeConn) send([]byte) error { return c.sendErr }
 func (c *fakeConn) close() error      { return nil }
 func (c *fakeConn) recv(b []byte) (int, bool, uint32, error) {
 	if len(c.replies) == 0 {
@@ -299,11 +320,27 @@ func TestDumpOverFakeSockets(t *testing.T) {
 		"not from the kernel": {replies: [][]byte{media, done(1, 0)}, sender: 4242},
 		"no NLMSG_DONE":       {replies: [][]byte{media}},
 		"permission":          {err: unix.EPERM},
+		"not sent":            {replies: [][]byte{media, done(1, 0)}, sendErr: unix.EPERM},
 	} {
 		useConns(t, c)
 		if got, err := Read(t.Context(), "dravoip", "media-a"); err == nil {
 			t.Errorf("%s: %+v", name, got)
 		}
+	}
+
+	useConns(t)
+	if got, err := Read(t.Context(), "dravoip", "media-a"); err == nil {
+		t.Errorf("no socket: %+v", got)
+	}
+	useConns(t, ok())
+	if got, err := Read(t.Context(), "dravoip", "media-b"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("no counter media-b: %+v, %v", got, err)
+	}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	useConns(t, ok())
+	if got, err := Read(canceled, "dravoip", "media-a"); !errors.Is(err, context.Canceled) {
+		t.Errorf("context canceled: %+v, %v", got, err)
 	}
 
 	nlerr := msg(unix.NLMSG_ERROR, 0, 1, 0, binary.NativeEndian.AppendUint32(nil, uint32(1<<32-1)), make([]byte, 12))
