@@ -168,7 +168,7 @@ func refused(t *testing.T, name string, files map[string]string, want string) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "run")
 	writeRun(t, dir, files)
-	if err := run([]string{"read", dir}, io.Discard); err == nil || !strings.Contains(err.Error(), want) {
+	if err := run([]string{"read", dir}, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("%s: %v, want %q", name, err, want)
 	}
 }

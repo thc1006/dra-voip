@@ -24,6 +24,11 @@ limitations under the License.
 // Cooling.
 // In each group as many pairs start with A as with B.
 //
+// watch writes the run directory DIR while another tool deletes the relay
+// of a block, after watch printed ready, for a next relay that is Pending.
+// It reads the cluster and the node's clock, with a second between two
+// samples, and changes neither. It ends when the next relay is a candidate.
+//
 // read prints what DIR shows: the time from the old relay's end, when
 // RTPengine logged its shutdown, to Available, its parts, and the time from
 // Available to the next candidate. All are in ns on the node's
@@ -44,6 +49,7 @@ limitations under the License.
 //
 // Usage: reusemeasure plan SEED
 //
+//	reusemeasure watch -kubeconfig=FILE -ssh=DIR -addr=IP -node=NODE -block=BLOCK [-timeout=5m] DIR
 //	reusemeasure read DIR
 //	reusemeasure compare STUDY
 package main
@@ -57,10 +63,10 @@ import (
 	"strconv"
 )
 
-var errUsage = errors.New("usage: reusemeasure plan SEED | read DIR | compare STUDY")
+var errUsage = errors.New("usage: reusemeasure plan SEED | watch -kubeconfig=FILE -ssh=DIR -addr=IP -node=NODE -block=BLOCK [-timeout=5m] DIR | read DIR | compare STUDY")
 
 func main() {
-	err := run(os.Args[1:], os.Stdout)
+	err := run(os.Args[1:], os.Stdout, os.Stderr)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "reusemeasure:", err)
 	}
@@ -72,7 +78,10 @@ func main() {
 	}
 }
 
-func run(args []string, stdout io.Writer) error {
+func run(args []string, stdout, stderr io.Writer) error {
+	if len(args) > 0 && args[0] == "watch" {
+		return watchCommand(args[1:], stdout, stderr)
+	}
 	if len(args) != 2 {
 		return errUsage
 	}
