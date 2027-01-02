@@ -61,7 +61,7 @@ def balanced(plan, used):
 
 
 def report(root, unbalanced=False):
-    """The counts of each setting, and with balanced blocks or on request the intervals."""
+    """The counts of each setting, and with balanced blocks or on request how it compares with those before it."""
     study = json.loads((root / "study.json").read_bytes())
     names, limit = study["conditions"], study["settings"]["late_ns"]
     used = [int(name.split("-")[1]) for name in study["used"]]
@@ -84,16 +84,17 @@ def report(root, unbalanced=False):
                   dropped=len(attempted) - len(used), attempts=len(study["complete"]))
     result = dict(blocks=blocks, balanced=even, failure=study["failure"], late_runs=late, conditions={})
     for key, cells in table.items():
-        first = table[f"{key.split()[0]} {names[0]}"]
+        mode, setting = key.split()
         entry = {k: sum(c[k] for c in cells) for k in ("sessions", "on_time", "rejected", "time_short", "late")}
         entry["most_late_in_a_run"] = max(c["late"] for c in cells)
         entry["worst_late_p99_ns"] = max(c["late_p99_ns"] for c in cells)
-        if cells is not first:
-            diff = [100 * (c["on_time"] - f["on_time"]) / c["sessions"] for c, f in zip(cells, first, strict=True)]
-            over = dict(mean=statistics.fmean(diff), blocks_above=sum(d > 0 for d in diff))
-            if even or unbalanced:
-                over["interval" if even else "interval_of_unbalanced_blocks"] = interval(diff)
-            entry["on_time_points_over_first"] = over
+        if setting != names[0] and (even or unbalanced):
+            over = entry["on_time_points_over" if even else "on_time_points_over_in_unbalanced_blocks"] = {}
+            for other in names[:names.index(setting)]:
+                pairs = zip(cells, table[f"{mode} {other}"], strict=True)
+                diff = [100 * (c["on_time"] - o["on_time"]) / c["sessions"] for c, o in pairs]
+                over[other] = dict(mean=statistics.fmean(diff), interval=interval(diff),
+                                   blocks_above=sum(d > 0 for d in diff))
         result["conditions"][key] = entry
     return result
 
@@ -101,7 +102,7 @@ def report(root, unbalanced=False):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("out", type=Path, help="directory of study.py")
-    p.add_argument("--unbalanced", action="store_true", help="give intervals also if the orders are not balanced")
+    p.add_argument("--unbalanced", action="store_true", help="compare the settings also if the orders are not balanced")
     a = p.parse_args()
     print(json.dumps(report(a.out, a.unbalanced), indent=2))
 
