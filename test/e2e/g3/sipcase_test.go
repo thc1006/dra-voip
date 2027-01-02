@@ -53,7 +53,7 @@ func TestSIPCaseJudges(t *testing.T) {
 		"NG15/controller":    "ng15-sip ng15-ng ng15-media ng15-query ng15-block ng15-gate ng15-image ng15-restart",
 		"NG15/pod":           "ng15-sip ng15-ng ng15-media ng15-query ng15-block ng15-gate ng15-image ng15-restart",
 		"NG15/kamailio":      "ng15-sip ng15-ng ng15-media ng15-query ng15-block ng15-gate ng15-image ng15-restart",
-		"NG15/kamailio-lost": "ng15-undone ng15-block ng15-restart",
+		"NG15/kamailio-lost": "ng15-undone ng15-media ng15-block ng15-restart",
 		"NG15/resend":        "ng15-sip ng15-ng ng15-media ng15-query ng15-block ng15-gate ng15-image ng15-resend",
 		"NG15/late":          "ng15-sip ng15-ng ng15-media ng15-query ng15-block ng15-gate ng15-image ng15-late",
 		"NG15/race":          "ng15-sip ng15-ng ng15-media ng15-query ng15-block ng15-gate ng15-image ng15-race",
