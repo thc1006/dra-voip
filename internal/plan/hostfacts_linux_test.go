@@ -363,6 +363,50 @@ func TestPodSecurityDefaultRefused(t *testing.T) {
 	}
 }
 
+// A file counts as changed once it was renamed, and the plugin's own file
+// counts as the configuration does.
+func TestEnforceDefaultChanged(t *testing.T) {
+	for _, changed := range []string{"ac.yaml", "ps.yaml"} {
+		root := t.TempDir()
+		ac, ps := filepath.Join(root, "ac.yaml"), filepath.Join(root, "ps.yaml")
+		if err := errors.Join(os.WriteFile(ps, []byte("defaults: {enforce: baseline}\n"), 0o600),
+			os.WriteFile(ac, []byte("plugins:\n- name: PodSecurity\n  path: ps.yaml\n"), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		start := changeTime(t, ac)
+		if got, err := enforceDefault(root, "/ac.yaml", start); got != "baseline" || err != nil {
+			t.Errorf("%s: %q, %v before the change, want baseline", changed, got, err)
+		}
+		renameAfter(t, filepath.Join(root, changed), start)
+		if got, err := enforceDefault(root, "/ac.yaml", start); err == nil || !strings.Contains(err.Error(), changed+" changed after") {
+			t.Errorf("%s: %q, %v, want an error that it changed", changed, got, err)
+		}
+	}
+}
+
+func changeTime(t *testing.T, path string) time.Time {
+	t.Helper()
+	var st unix.Stat_t
+	if err := unix.Lstat(path, &st); err != nil {
+		t.Fatal(err)
+	}
+	return time.Unix(st.Ctim.Unix())
+}
+
+// renameAfter renames path away and back until its change time, which may
+// lag the clock by a tick, is after start.
+func renameAfter(t *testing.T, path string, start time.Time) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); !changeTime(t, path).After(start); {
+		if err := errors.Join(os.Rename(path, path+".old"), os.Rename(path+".old", path)); err != nil {
+			t.Fatal(err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: no change time after %v", path, start)
+		}
+	}
+}
+
 func TestOurSpecsSkipsOurDirectory(t *testing.T) {
 	ours, other := t.TempDir(), t.TempDir()
 	for _, d := range []string{ours, other} {
