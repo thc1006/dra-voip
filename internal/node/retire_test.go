@@ -563,10 +563,11 @@ func TestAddBlockAddressRetired(t *testing.T) {
 	}
 }
 
-// An added block whose CAS answer was lost is stored Retired, not clean,
-// once its address retires and the record no longer shows that CAS.
+// An added block whose CAS the record no longer shows once its address
+// retires is not committed. As another writer wrote the record, it is
+// stored Retired, not clean.
 func TestAddBlockRetiredOverwritten(t *testing.T) {
-	tn := newTestNode(t)
+	tn := newServedNode(t)
 	eo, b := grownEO(t, 20256)
 	tn.api.eo.Spec = eo.Spec
 	tn.api.lostCAS = 1
@@ -579,9 +580,13 @@ func TestAddBlockRetiredOverwritten(t *testing.T) {
 	now := tn.record()
 	now.Spec.Retired, now.Status.WriteID = true, ids.WriteID{7: 9, 8: 0xab}.String()
 	tn.restore(now)
-	err := tn.FinishCooling(t.Context())
-	if got, ok := tn.stored(t, endpoint.DeviceName(b)); err != nil || got.State != "Retired" || got.RetiredClean {
-		t.Errorf("next round: %v, block %+v, stored %v; want Retired, not clean", err, got, ok)
+	if err := tn.FinishCooling(t.Context()); !errors.Is(err, errNotShown) {
+		t.Errorf("next round: %v, want %v", err, errNotShown)
+	}
+	tn.round(t)
+	tn.round(t)
+	if got, ok := tn.stored(t, endpoint.DeviceName(b)); got.State != "Retired" || got.RetiredClean {
+		t.Errorf("block %+v, stored %v; want Retired, not clean", got, ok)
 	}
 }
 

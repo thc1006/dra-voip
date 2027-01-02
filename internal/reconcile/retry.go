@@ -24,6 +24,7 @@ import (
 	"slices"
 
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // RetryCAS settles an intent whose CAS has an unknown outcome. It took
@@ -63,8 +64,7 @@ func (r *Reconciler) retry(ctx context.Context, txn ids.TxnID) (Intent, error) {
 		return in, fmt.Errorf("%w: %w: %w", ErrRetry, ErrUnknown, err)
 	}
 	if eo.Status.TxnID == txn.String() {
-		w, err := ids.ParseWriteID(eo.Status.WriteID)
-		if err != nil || !slices.Contains(in.Attempts, w) {
+		if !Shows(eo, in) {
 			return in, fmt.Errorf("%w: txnID %v with writeID %q of no attempt", ErrTable, txn, eo.Status.WriteID)
 		}
 		if err := r.CheckOwner(eo); err != nil && !in.Init {
@@ -79,4 +79,11 @@ func (r *Reconciler) retry(ctx context.Context, txn ids.TxnID) (Intent, error) {
 		return in, fmt.Errorf("%w: intent %v can no longer take effect", ErrRetry, txn)
 	}
 	return r.cas(context.WithoutCancel(ctx), in, eo)
+}
+
+// Shows reports whether eo shows a CAS of in: its txnID with one of its
+// writeIDs.
+func Shows(eo *v1alpha1.EndpointOwnership, in Intent) bool {
+	w, err := ids.ParseWriteID(eo.Status.WriteID)
+	return err == nil && eo.Status.TxnID == in.TxnID.String() && slices.Contains(in.Attempts, w)
 }

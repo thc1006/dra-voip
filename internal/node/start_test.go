@@ -803,10 +803,11 @@ func TestCompleteOfferOfEarlierBoot(t *testing.T) {
 	tn := newTestNode(t)
 	tn.cooling(t, 0)
 	in := reconcile.Intent{TxnID: ids.TxnID{7}, Kind: reconcile.CoolingToAvailable, TargetGen: tn.localGen(t), State: reconcile.Confirmed,
-		Body: reconcile.Body{Block: testBlock, ToState: "Available"}}
+		Attempts: []ids.WriteID{{8: 1}}, Body: reconcile.Body{Block: testBlock, ToState: "Available"}}
 	if err := tn.Ledger.Update(func(tx reconcile.Tx) error { return tx.WriteIntent(in) }); err != nil {
 		t.Fatal(err)
 	}
+	tn.api.eo.Status.TxnID, tn.api.eo.Status.WriteID = in.TxnID.String(), in.Attempts[0].String()
 	tn.reboot(t)
 	err := tn.complete(t.Context(), in)
 	if re, ok := errors.AsType[*RowError](err); !ok || re.Row != 5 || tn.block(t).State != "Cooling" {

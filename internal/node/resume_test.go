@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 	"testing"
 	"time"
 
@@ -68,6 +69,19 @@ func eachRecordChange(t *testing.T, f func(t *testing.T, confirmed, commits bool
 			})
 		}
 	}
+}
+
+// beforeCAS is the last version of the record under another txnID.
+func (tn *testNode) beforeCAS() *v1alpha1.EndpointOwnership {
+	last := tn.record().Status.TxnID
+	tn.api.mu.Lock()
+	defer tn.api.mu.Unlock()
+	for _, eo := range slices.Backward(tn.api.history) {
+		if eo.Status.TxnID != last {
+			return eo.DeepCopy()
+		}
+	}
+	return nil
 }
 
 // confirmOpen retries the CAS of the one open intent, which took effect.
@@ -188,6 +202,69 @@ func TestAuthorizeRecordUnread(t *testing.T) {
 	tn.Reconcile.External = api
 	if r, b := tn.authorize(t), tn.block(t); r.Result != authority.OK || b.State != "Starting" {
 		t.Errorf("record read: reply %+v, block %s; want OK and Starting", r, b.State)
+	}
+}
+
+// A confirmed start does not commit on a record that row 2 or 14 freezes:
+// one restored to before the last transfer, or to an older generation. It
+// is abandoned, and its block stays Prepared.
+func TestAuthorizeOnFreezingRow(t *testing.T) {
+	for _, row := range []int{2, 14} {
+		tn := newStartNode(t)
+		tn.authorizeUnanswered(t)
+		tn.confirmOpen(t)
+		eo := tn.record()
+		eo.Status.Generation, eo.Status.TxnID = 1, ids.TxnID{1}.String()
+		if row == 2 {
+			eo.Spec.Owners[0].Incarnation, eo.Status.WriterIncarnation = 0, 0
+		}
+		tn.restore(eo)
+		if _, _, _, d, err := tn.judge(t.Context()); d.Row != row || err != nil {
+			t.Fatalf("row %d, %v; want %d", d.Row, err, row)
+		}
+		if r, b := tn.authorize(t), tn.block(t); r.Result != authority.Unavailable || b.State != "Prepared" {
+			t.Errorf("row %d: reply %+v, block %s; want Unavailable and Prepared", row, r, b.State)
+		}
+		if open := tn.openIntents(t); len(open) != 0 {
+			t.Errorf("row %d: open intents %+v, want none", row, open)
+		}
+	}
+}
+
+// A confirmed grant, offer or addition does not commit on a record that was
+// restored to before its CAS. It is abandoned, and what it would change
+// stays as it was.
+func TestResumeAfterRestore(t *testing.T) {
+	for _, kind := range []string{"grant", "offer", "addition"} {
+		tn := newServedNode(t)
+		relax, want := func(ctx context.Context) error { _, err := tn.prepare(t); return err }, "Available"
+		switch kind {
+		case "offer":
+			tn.cooling(t, 5)
+			tn.Boottime = func() int64 { return 42 + int64(CoolingTime) }
+			if err := tn.Reconcile.SyncTightenings(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			relax, want = tn.FinishCooling, "Cooling"
+		case "addition":
+			eo := tn.record()
+			grow(t, eo, 20256, 1)
+			tn.restore(eo)
+			relax = tn.AddBlocks
+		}
+		tn.api.lostCAS = 1
+		if err := relax(t.Context()); !errors.Is(err, reconcile.ErrUnknown) {
+			t.Fatalf("%s: %v, want an unknown CAS outcome", kind, err)
+		}
+		in := tn.confirmOpen(t)
+		tn.restore(tn.beforeCAS())
+		if err := tn.complete(t.Context(), in); !errors.Is(err, errNotShown) || len(tn.openIntents(t)) != 0 {
+			t.Errorf("%s: %v, open intents %+v; want %v and none", kind, err, tn.openIntents(t), errNotShown)
+		}
+		_, added := tn.stored(t, in.Body.Block)
+		if b := tn.block(t); b.State != want || b.ClaimUID != "" || added != (kind != "addition") {
+			t.Errorf("%s: block %s held by %q, %s stored %t; want %s", kind, b.State, b.ClaimUID, in.Body.Block, added, want)
+		}
 	}
 }
 

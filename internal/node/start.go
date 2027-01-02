@@ -585,9 +585,13 @@ func (n *Node) settleLeft(ctx context.Context, intents []reconcile.Intent) (open
 	return open, nil
 }
 
+// errNotShown marks a record that does not show the CAS of an intent.
+var errNotShown = errors.New("the record does not show the intent's CAS")
+
 // resume readies intent in, whose CAS went out earlier, for its commit.
 // RetryCAS settles a Sent one. A Confirmed relaxation is abandoned, and a
-// grant's files removed, if the record fails CheckOwner (design L431).
+// grant's files removed, if the record fails CheckOwner (design L431) or
+// does not show its CAS.
 func (n *Node) resume(ctx context.Context, in reconcile.Intent) (reconcile.Intent, error) {
 	switch {
 	case in.State == reconcile.Sent:
@@ -599,7 +603,11 @@ func (n *Node) resume(ctx context.Context, in reconcile.Intent) (reconcile.Inten
 	if err != nil {
 		return in, err
 	}
-	if err := n.Reconcile.CheckOwner(eo); err != nil {
+	err = n.Reconcile.CheckOwner(eo)
+	if err == nil && !reconcile.Shows(eo, in) {
+		err = errNotShown
+	}
+	if err != nil {
 		return in, errors.Join(fmt.Errorf("%w: %w", reconcile.ErrRetry, err), n.abandonLeft(ctx, in))
 	}
 	return in, nil

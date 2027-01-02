@@ -111,6 +111,16 @@ func (n *Node) prepare(ctx context.Context, c *resourceapi.ResourceClaim) (kubel
 	}
 	r := c.Status.Allocation.Devices.Results[0]
 	done, err := n.replay(ctx, uid, r.Device)
+	if errors.Is(err, errNotShown) {
+		// Rows that isolate do so at once, as after a commit.
+		isolated, ierr := n.isolateStale(ctx)
+		switch {
+		case ierr != nil:
+			err = ierr
+		case isolated:
+			err = fmt.Errorf("claim %s: block %s is Quarantined", uid, r.Device)
+		}
+	}
 	if err != nil {
 		return kubeletplugin.Device{}, err
 	}

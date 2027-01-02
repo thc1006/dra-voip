@@ -177,6 +177,7 @@ func (r *Reconciler) cas(ctx context.Context, in Intent, base *v1alpha1.Endpoint
 	if err != nil {
 		return in, errors.Join(err, r.abandon(in.TxnID))
 	}
+	in.Attempts = append(in.Attempts, w)
 	if in.Kind == Init7 {
 		r.Incarnation = base.Spec.Owners[len(base.Spec.Owners)-1].Incarnation
 	}
