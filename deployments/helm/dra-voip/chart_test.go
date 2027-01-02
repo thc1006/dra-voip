@@ -203,6 +203,10 @@ func TestInstallGuards(t *testing.T) {
 		{append(relays, "--set", "relay.resources.requests.cpu=-1"), `relay.resources.requests.cpu must be a quantity such as 500m or 128Mi, not "-1"`},
 		{append(relays, "--set", "relay.resources.limits.cpu=50m,relay.resources.limits.memory=64Mi"), "relay.resources: requests.cpu 100m is above limits.cpu 50m"},
 		{append(relays, "--set", "relay.resources.limits.memory=134217727"), "relay.resources: requests.memory 128Mi is above limits.memory 134217727"},
+		{append(relays, "--set-json", `relay.resources.limits={"example.com/nic":"500m"}`), `relay.resources.limits.example.com/nic must be a whole number, not "500m"`},
+		{append(relays, "--set-json", `relay.resources.requests={"example.com/nic":1}`), "relay.resources: requests.example.com/nic 1 needs a limit equal to it"},
+		{append(relays, "--set-json", `relay.resources={"requests":{"example.com/nic":1},"limits":{"example.com/nic":2}}`), "relay.resources: requests.example.com/nic 1 needs a limit equal to it"},
+		{append(relays, "--set-json", `relay.resources={"requests":{"hugepages-2Mi":"2Mi"},"limits":{"hugepages-2Mi":"4Mi"}}`), "relay.resources: requests.hugepages-2Mi 2Mi needs a limit equal to it"},
 		{[]string{"--set-string", "node.addressPartitions=false"}, `node.addressPartitions must be true or false, not the string "false"`},
 		{append(relays, "--set", "relay.protocol=2", "--set", "witness.source=none"), "relay.protocol 2 needs witness.source kamailio"},
 		{append(relays, "--set", "relay.protocol=2", "--set", "relay.terminationGracePeriodSeconds=59"),
@@ -222,6 +226,8 @@ func TestInstallGuards(t *testing.T) {
 	// Limits equal to the default requests, written another way, and those of other resources.
 	mustRender(t, append(relays, "--set-json", `relay.resources.limits={"cpu":"+100m","memory":"0.125Gi","ephemeral-storage":"1Gi","swap":"1Gi","hugepages-2Mi":"4Mi","example.com/nic":1,"requests.kubernetes.io/nic":1}`,
 		"--set-json", `relay.tolerations=[{"operator":"Exists"},{"key":"media","operator":"Equal","value":"true","effect":"NoExecute","tolerationSeconds":1000000}]`)...)
+	// The limits of huge pages and devices equal their requests; those of kubernetes.io names need not.
+	mustRender(t, append(relays, "--set-json", `relay.resources={"requests":{"hugepages-2Mi":"4Mi","example.com/nic":1,"example.kubernetes.io/nic":"500m"},"limits":{"hugepages-2Mi":"4096Ki","example.com/nic":"1000m"}}`)...)
 	mustRender(t, append(relays, "--set-json", `relay.tolerations=[{"key":"example.com/media","operator":"Gt","value":"-5"}]`)...)
 	// A null is a field that is not set.
 	mustRender(t, append(relays, "--set-json", `relay.tolerations=[{"key":"media","operator":null,"value":null,"effect":null,"tolerationSeconds":null}]`)...)

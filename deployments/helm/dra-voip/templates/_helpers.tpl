@@ -246,6 +246,7 @@ false
 {{- fail (printf "relay.resources takes only requests and limits, not %s" (toJson .)) -}}
 {{- end -}}
 {{- $requests := dict -}}
+{{- $limits := dict -}}
 {{- range $kind := list "requests" "limits" -}}
 {{- $amounts := index $.Values.relay.resources $kind | default dict -}}
 {{- if not (kindIs "map" $amounts) -}}
@@ -264,11 +265,22 @@ false
 {{- end -}}
 {{- $unit := regexFind "([numkMGTPE]|[KMGTPE]i)$" $q -}}
 {{- $n := mulf (trimSuffix $unit $q | float64) (get $units $unit) -}}
+{{- if and $extended (not (contains "kubernetes.io/" $name)) (ne (floor $n) $n) -}}
+{{- fail (printf "relay.resources.%s.%s must be a whole number, not %q" $kind $name $q) -}}
+{{- end -}}
 {{- if eq $kind "requests" -}}
 {{- $_ := set $requests $name (dict "text" $q "n" $n) -}}
 {{- else if gt (dig $name "n" 0.0 $requests) $n -}}
 {{- fail (printf "relay.resources: requests.%s %s is above limits.%s %s" $name (get $requests $name).text $name $q) -}}
+{{- else -}}
+{{- $_ := set $limits $name $n -}}
 {{- end -}}
+{{- end -}}
+{{- end -}}
+{{- range $name, $r := $requests -}}
+{{- $overcommit := or (not (regexMatch "^hugepages-|/" $name)) (contains "kubernetes.io/" $name) -}}
+{{- if not (or $overcommit (and (hasKey $limits $name) (eq $r.n (get $limits $name)))) -}}
+{{- fail (printf "relay.resources: requests.%s %s needs a limit equal to it" $name $r.text) -}}
 {{- end -}}
 {{- end -}}
 {{- toJson . -}}
