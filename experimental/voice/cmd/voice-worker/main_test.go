@@ -19,10 +19,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
 )
 
@@ -45,7 +46,7 @@ func TestProbe(t *testing.T) {
 }
 
 func TestTurn(t *testing.T) {
-	h := handler(false, new(atomic.Bool))
+	h := handler(false, new(evictions))
 	request(t, h, "GET", "/readyz", "", http.StatusOK)
 	if got := request(t, h, "POST", "/turn", turn, http.StatusOK); got != turn {
 		t.Errorf("turn = %s, want %s", got, turn)
@@ -66,8 +67,8 @@ func TestInstance(t *testing.T) {
 		}
 		return a
 	}
-	h := handler(false, new(atomic.Bool))
-	a, b, other := get(h), get(h), get(handler(false, new(atomic.Bool)))
+	h := handler(false, new(evictions))
+	a, b, other := get(h), get(h), get(handler(false, new(evictions)))
 	if len(a.Instance) != 32 || a.Requests != 1 || b != (answer{a.Instance, 2}) {
 		t.Errorf("instance = %+v then %+v, want one name and counts 1 and 2", a, b)
 	}
@@ -77,10 +78,10 @@ func TestInstance(t *testing.T) {
 }
 
 func TestEviction(t *testing.T) {
-	var evicted atomic.Bool
-	h := handler(true, &evicted)
+	var e evictions
+	h := handler(true, &e)
 	request(t, h, "POST", "/turn", turn, http.StatusOK)
-	evicted.Store(true)
+	e.seen.Add(2) // one resume clears them all
 	request(t, h, "POST", "/turn", turn, http.StatusServiceUnavailable)
 	request(t, h, "POST", "/eviction", "x", http.StatusBadRequest)
 	if got, want := request(t, h, "GET", "/eviction", "", http.StatusOK), `{"evicted":true}`+"\n"; got != want {
@@ -88,6 +89,43 @@ func TestEviction(t *testing.T) {
 	}
 	request(t, h, "POST", "/eviction", "", http.StatusOK)
 	request(t, h, "POST", "/turn", turn, http.StatusOK)
+}
+
+func TestEvictionDuringTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		signal, clear bool
+		want          int
+	}{
+		{"evicted", true, false, http.StatusServiceUnavailable},
+		{"evicted and resumed", true, true, http.StatusServiceUnavailable},
+		{"cleared without a signal", false, true, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var e evictions
+			h := handler(true, &e)
+			body, send := io.Pipe()
+			w := httptest.NewRecorder()
+			var wg sync.WaitGroup
+			wg.Go(func() {
+				h.ServeHTTP(w, httptest.NewRequest("POST", "/turn", body))
+				_ = body.Close()
+			})
+			_, _ = io.WriteString(send, turn[:1]) // returns once the handler has read it
+			if tc.signal {
+				e.seen.Add(1)
+			}
+			if tc.clear {
+				request(t, h, "POST", "/eviction", "", http.StatusOK)
+			}
+			_, _ = io.WriteString(send, turn[1:])
+			_ = send.Close()
+			wg.Wait()
+			if w.Code != tc.want {
+				t.Errorf("turn = %d %q, want %d", w.Code, w.Body, tc.want)
+			}
+		})
+	}
 }
 
 func TestStream(t *testing.T) {
