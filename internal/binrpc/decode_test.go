@@ -42,6 +42,7 @@ func TestDecodeBody(t *testing.T) {
 		{"int -1", "\x40\xff\xff\xff\xff", []Value{intval("", -1)}},
 		{"str", "\x71abcdef\x00", []Value{str("", "abcdef")}},
 		{"str with a length", "\x91\x0aabcdefhij\x00", []Value{str("", "abcdefhij")}},
+		{"str with a 4-byte length", "\xc1\x00\x00\x00\x02a\x00", []Value{str("", "a")}},
 		{"empty str", "\x11\x00", []Value{str("", "")}},
 		{"two values", "\x10\x07\x21a\x00", []Value{intval("", 7), str("", "a")}},
 		// binrpc.h L82 to L87.
@@ -92,6 +93,8 @@ func TestDecodeBodyRefuses(t *testing.T) {
 		{"name before the end", "\x03\x55test\x00\x83", "record 0x83"},
 		{"two names", "\x03\x55test\x00\x25x\x00\x10\x01\x83", "record of type 5"},
 		{"name without a value", "\x03\x55test\x00", "body ends inside a struct"},
+		{"name past the body", "\x03\x55te", "runs past the body"},
+		{"name without 0", "\x03\x25ab\x10\x01\x83", "without its 0 byte"},
 		{"int of 5 bytes", "\x50\x01\x02\x03\x04\x05", "int of 5 bytes"},
 		{"length in 5 bytes", "\xd0\x00\x00\x00\x00\x01\x07", "length in 5 bytes"},
 		{"end mark of an int", "\x80", "length in 0 bytes"},
@@ -182,6 +185,7 @@ func TestDecodeReply(t *testing.T) {
 		{"request", request, "\x10\x07"},
 		{"fault of one int", fault, "\x10\x07"},
 		{"fault of two strings", fault, "\x11\x00\x11\x00"},
+		{"fault of two ints", fault, "\x10\x07\x10\x07"},
 		{"bad fault", fault, "\x83"},
 	} {
 		vals, err := decodeReply(c.typ, []byte(c.body))

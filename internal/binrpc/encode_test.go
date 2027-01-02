@@ -63,6 +63,7 @@ func TestEncodeRequest(t *testing.T) {
 		{"params", 7, "htable.seti", []any{"admb", "s1", 0},
 			"\xa1\x00\x19\x07" + "\x91\x0chtable.seti\x00" + "\x51admb\x00" + "\x31s1\x00" + "\x00"},
 		{"negative int", 1, "x", []any{-2}, "\xa1\x00\x08\x01" + "\x21x\x00" + "\x40\xff\xff\xff\xfe"},
+		{"int limits", 1, "x", []any{math.MinInt32, math.MaxInt32}, "\xa1\x00\x0d\x01" + "\x21x\x00" + "\x40\x80\x00\x00\x00" + "\x40\x7f\xff\xff\xff"},
 		{"2-byte length", 1, "x", []any{strings.Repeat("a", 300)},
 			"\xa1\x04\x01\x33\x01" + "\x21x\x00" + "\xa1\x01\x2d" + strings.Repeat("a", 300) + "\x00"},
 	} {
