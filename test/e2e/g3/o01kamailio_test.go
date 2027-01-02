@@ -21,6 +21,7 @@ import (
 	"maps"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -32,7 +33,7 @@ func kamailioPod(at float64, uid, node string) string {
 
 // kamailioFiles is a run of the variant kamailio: the cordon at second 1002
 // and the drain at 1004 of a call until 1007.98, the uncordon at 1030, and a
-// call through relay-1b after it.
+// call through relay-1b at 1035.
 func kamailioFiles() map[string]string {
 	files := map[string]string{
 		"marks.tsv":             "cordon\t1002.5\ndrain\t1004.5\nuncordon\t1030.5\n",
@@ -53,11 +54,20 @@ func kamailioFiles() map[string]string {
 	for name, s := range b02Run() {
 		if strings.HasPrefix(name, "call/") {
 			files[name] = s
-		} else if f, ok := strings.CutPrefix(name, "probes/2/"); ok {
-			files["call-after/"+f] = s
 		}
 	}
+	files["call-after/ua-c/out/steps.jsonl"] = inviteAt(34.5)
+	for _, way := range [][2]string{{"ua-c", "ua-d"}, {"ua-d", "ua-c"}} {
+		files["call-after/"+way[0]+"/out/rtp-out.tsv"] = packets(at(35), 100, "10.77.0.11:20512", way[0][3:])
+		files["call-after/"+way[1]+"/out/rtp-in.tsv"] = packets(at(35), 100, "10.77.0.20:4000", way[0][3:])
+		files["call-after/"+way[0]+"/out/exit-status"] = "0\n"
+	}
 	return files
+}
+
+// inviteAt is the steps.jsonl of a UA that placed its call at second s.
+func inviteAt(s float64) string {
+	return fmt.Sprintf(`{"id": "call", "action": "invite", "start": %q}`+"\n", at(s).Format(time.RFC3339Nano))
 }
 
 // A violation fails its observation with the rest of the evidence whole, and
@@ -73,7 +83,7 @@ func TestO01Kamailio(t *testing.T) {
 		return strings.Replace(good[name], from, to, 1)
 	}
 	gap := strings.Join(strings.SplitAfter(good["call/ua-b/out/rtp-in.tsv"], "\n")[:250], "")
-	elsewhere := packets(at(4), 100, "10.77.0.12:20600", "c")
+	elsewhere := packets(at(35), 100, "10.77.0.12:20600", "c")
 	otherNode := edit("relayepochs.json", "worker-b", "worker-a")
 	otherToken := edit("relayepochs.json", "i2", "i1")
 	quarantine := `{"kind": "List", "items": [{"spec": {"node": "worker-b", "block": "b9"}}]}`
@@ -85,7 +95,7 @@ func TestO01Kamailio(t *testing.T) {
 	}{
 		{"whole", nil, nil},
 		{"no commands", map[string]string{"commands.jsonl": "-"}, results{"o01-guide": "void"}},
-		{"no marks", map[string]string{"marks.tsv": "-"}, results{"o01-precondition": "void", "o01-call-kept": "void", "o01-waited": "void"}},
+		{"no marks", map[string]string{"marks.tsv": "-"}, results{"o01-precondition": "void", "o01-call-kept": "void", "o01-waited": "void", "o01-call-after": "void"}},
 		{"the drain after the call", map[string]string{"marks.tsv": "cordon\t1002.5\ndrain\t1009.5\nuncordon\t1030.5\n"}, results{"o01-precondition": "void"}},
 		{"Kamailio on cp", map[string]string{"kamailio-before.json": edit("kamailio-before.json", "worker-a", "cp")}, results{"o01-precondition": "void"}},
 		{"two Kamailio Pods", map[string]string{"kamailio-before.json": edit("kamailio-before.json", `"items": [`, `"items": [{"spec": {"nodeName": "worker-a"}}, `)},
@@ -103,7 +113,7 @@ func TestO01Kamailio(t *testing.T) {
 		{"the watch ended early", map[string]string{"pods-whole": "-"}, results{"o01-waited": "void"}},
 		{"a quarantine on worker-b", map[string]string{"blockquarantines.json": quarantine}, results{"o01-blocks-kept": "fail"}},
 		{"a quarantine on worker-b, the marks cut", map[string]string{"blockquarantines.json": quarantine, "marks.tsv": "cordon\t1002.5\ndr"},
-			results{"o01-precondition": "", "o01-setup": "void", "o01-blocks-kept": "fail", "o01-waited": "void"}},
+			results{"o01-precondition": "", "o01-setup": "void", "o01-blocks-kept": "fail", "o01-waited": "void", "o01-call-after": "void"}},
 		{"the quarantines cut", map[string]string{"blockquarantines.json": cut}, results{"o01-blocks-kept": "void"}},
 		{"no media after the restart", map[string]string{"call-after/ua-c/out/rtp-in.tsv": ""}, results{"o01-call-after": "fail"}},
 		{"no media after the restart, relay-1b's claim cut", map[string]string{"call-after/ua-c/out/rtp-in.tsv": "", "claim-1b.json": cut},
@@ -112,6 +122,12 @@ func TestO01Kamailio(t *testing.T) {
 		{"the second call through another relay", map[string]string{"call-after/ua-c/out/rtp-out.tsv": elsewhere}, results{"o01-call-after": "fail"}},
 		{"the callee of the second call on another relay", map[string]string{"call-after/ua-d/out/rtp-out.tsv": strings.ReplaceAll(good["call-after/ua-d/out/rtp-out.tsv"], "10.77.0.11:20512", "10.77.0.12:20600")},
 			results{"o01-call-after": "fail"}},
+		{"the second call before the uncordon", map[string]string{"call-after/ua-c/out/steps.jsonl": inviteAt(20)}, results{"o01-call-after": "void"}},
+		{"the second call before the uncordon and through another relay", map[string]string{"call-after/ua-c/out/steps.jsonl": inviteAt(20), "call-after/ua-c/out/rtp-out.tsv": elsewhere},
+			results{"o01-call-after": "fail"}},
+		{"no steps of the second call", map[string]string{"call-after/ua-c/out/steps.jsonl": "-"}, results{"o01-call-after": "void"}},
+		{"an empty list of steps of the second call", map[string]string{"call-after/ua-c/out/steps.jsonl": ""}, results{"o01-call-after": "void"}},
+		{"the steps of the second call cut", map[string]string{"call-after/ua-c/out/steps.jsonl": inviteAt(34.5) + cut}, results{"o01-call-after": "void"}},
 		{"no second call", map[string]string{"call-after/ua-c/out/rtp-in.tsv": "-"}, results{"o01-call-after": "void"}},
 		{"no record", map[string]string{"record-after.json": "-"}, results{"o01-call-after": "void"}},
 		{"relay-2b on worker-a", map[string]string{"relayepochs.json": otherNode}, results{"o01-relays": "fail"}},

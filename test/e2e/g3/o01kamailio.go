@@ -49,7 +49,7 @@ func o01Kamailio(dir string) []g1.Observation {
 	qerr := readList(filepath.Join(dir, "blockquarantines.json"), &quarantines)
 	obs := []g1.Observation{guideWorks(dir), addition{}.callKept(dir, "o01-call-kept", at["cordon"]),
 		WaitedForUncordon("Kamailio's new Pod", pods, at["uncordon"], ran(dir, "pods"), errors.Join(berr, perr)),
-		NoQuarantine(quarantines, qerr, "worker-a", "worker-b"), callThroughNew(dir), newRelays(dir)}
+		NoQuarantine(quarantines, qerr, "worker-a", "worker-b"), callThroughNew(dir, at["uncordon"]), newRelays(dir)}
 	voids := kamailioSetup(dir, before, at)
 	if err := errors.Join(merr, berr); err != nil {
 		voids = append(voids, err.Error())
@@ -76,17 +76,25 @@ func kamailioSetup(dir string, before corev1.PodList, at map[string]time.Time) [
 }
 
 // callThroughNew judges o01-call-after: the call after Kamailio's restart
-// passed through the block of relay-1b, and both UAs ended it as their
-// scripts say.
-func callThroughNew(dir string) g1.Observation {
+// began after the uncordon and passed through the block of relay-1b, and
+// both UAs ended it as their scripts say.
+func callThroughNew(dir string, uncordon time.Time) g1.Observation {
 	call := filepath.Join(dir, "call-after")
 	p, err := readProbe(call)
 	m, merr := claimMedia(filepath.Join(dir, "claim-1b.json"), filepath.Join(dir, "record-after.json"))
+	steps, serr := labSteps(filepath.Join(call, probeCaller))
 	var fails, voids []string
-	for _, err := range []error{err, merr} {
+	for _, err := range []error{err, merr, serr} {
 		if err != nil {
 			voids = append(voids, err.Error())
 		}
+	}
+	var began time.Time
+	if len(steps) > 0 {
+		began = steps[0].Start
+	}
+	if uncordon.IsZero() || !began.After(uncordon) {
+		voids = append(voids, fmt.Sprintf("the call began at %s, not known to be after the uncordon at %s", began, uncordon))
 	}
 	for _, ua := range []string{probeCaller, probeCallee} {
 		if b, _ := os.ReadFile(filepath.Join(call, ua, "out", "exit-status")); string(b) == "1\n" {

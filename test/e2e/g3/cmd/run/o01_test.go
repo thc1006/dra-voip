@@ -157,6 +157,7 @@ func o01Media(t *testing.T, dir, caller, callee, relay string, until time.Time) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	labfake.WriteFiles(t, map[string]string{filepath.Join(dir, caller, "out", "steps.jsonl"): fmt.Sprintf(`{"id": "call", "action": "invite", "start": %q}`+"\n", from.Format(time.RFC3339Nano))})
 	for _, way := range [][2]string{{caller, callee}, {callee, caller}} {
 		var s strings.Builder
 		for i := 0; from.Add(time.Duration(i) * 20 * time.Millisecond).Before(until); i++ {
