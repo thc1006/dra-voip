@@ -589,6 +589,16 @@ func (n *Node) settleLeft(ctx context.Context, intents []reconcile.Intent) (open
 // RetryCAS settles a Sent one. A Confirmed relaxation is abandoned, and a
 // grant's files removed, if the record fails CheckOwner (design L431).
 func (n *Node) resume(ctx context.Context, in reconcile.Intent) (reconcile.Intent, error) {
+	in, err := n.resumeIntent(ctx, in)
+	// The reconcile table must settle the record first.
+	if errors.Is(err, reconcile.ErrTable) {
+		n.freeze()
+	}
+	return in, err
+}
+
+// resumeIntent is resume without the freeze.
+func (n *Node) resumeIntent(ctx context.Context, in reconcile.Intent) (reconcile.Intent, error) {
 	switch {
 	case in.State == reconcile.Sent:
 		return n.Reconcile.RetryCAS(ctx, in.TxnID)

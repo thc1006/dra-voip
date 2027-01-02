@@ -400,6 +400,40 @@ func TestPrepareNotOfferedPublishesFrozen(t *testing.T) {
 	}
 }
 
+// A Prepare that stops as the record has a conflict publishes the Available
+// blocks Frozen, until a check of the record finds it settled.
+func TestPrepareOnConflictPublishesFrozen(t *testing.T) {
+	for _, left := range []bool{false, true} {
+		t.Run(fmt.Sprintf("grant left open %t", left), func(t *testing.T) {
+			tn, pb, other, taints := publishAvailable(t)
+			if left {
+				tn.api.lostCAS = 1
+				if _, err := tn.prepare(t); !errors.Is(err, reconcile.ErrUnknown) {
+					t.Fatalf("Prepare = %v, want %v", err, reconcile.ErrUnknown)
+				}
+			}
+			eo := tn.record()
+			if err := tn.addConflict(t.Context(), 1, "DuplicateIdentity"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tn.prepare(t); !errors.Is(err, reconcile.ErrTable) {
+				t.Fatalf("Prepare = %v, want %v", err, reconcile.ErrTable)
+			}
+			if want := (taintsPlugin{testBlock: "Frozen", other: "Frozen"}); !maps.Equal(taints, want) {
+				t.Errorf("published taints %v, want %v", taints, want)
+			}
+			tn.restore(eo)
+			if err := tn.reconcileRound(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			pb.republish(t, tn)
+			if want := (taintsPlugin{testBlock: "", other: ""}); !maps.Equal(taints, want) {
+				t.Errorf("published taints %v after a round, want %v", taints, want)
+			}
+		})
+	}
+}
+
 // retireBlock has the record retire block.
 func (tn *testNode) retireBlock(block string) {
 	eo := tn.record()
