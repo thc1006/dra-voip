@@ -38,6 +38,15 @@ esac
 FAKE
 chmod +x "$tmp/bin/hostname"
 
+cat >"$tmp/bin/id" <<'FAKE'
+#!/usr/bin/env bash
+[[ $1 == -un ]] || exit 1
+# A user ID with no name prints its number and fails.
+if [[ -n ${FAKE_NO_NAME:-} ]]; then echo 4242 && exit 1; fi
+echo evid
+FAKE
+chmod +x "$tmp/bin/id"
+
 # check NAME DIR WANT NAMED [VAR=VALUE]...: runs the check on DIR, which must
 # exit WANT and, unless NAMED is empty, name NAMED on stderr.
 check() {
@@ -125,6 +134,8 @@ scan "user as a word" 0 run.json '"role": "ci-runner"' USER=runner HOME=/home/ru
 scan "user at host" 1 g0run.log 'login runner@host' USER=runner HOME=/home/runner
 scan "user variable" 1 env.txt 'USER=runner' USER=runner HOME=/home/runner
 scan "empty user and hostname" 0 run.json '{"role": "ci-runner"}' USER= FAKE_SHORT= FAKE_FULL=
+scan "user ID's name when USER is empty" 1 g0run.log 'started by evid' USER=
+scan "user ID with no name" 0 g0run.log 'call took 4242 ms' USER= FAKE_NO_NAME=1
 scan "user in json" 1 run.json '{"operator": "evuser"}'
 scan "user in id" 1 id.txt 'uid=1000(evuser) gid=1000(evuser)'
 scan "user in sshd log" 1 auth.log 'Accepted publickey for evuser from 10.0.0.5 port 22'
