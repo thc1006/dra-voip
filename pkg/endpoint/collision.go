@@ -93,6 +93,10 @@ func OneRecord(node string, records int) error {
 // record is not on the API server.
 const ReenrollReason = "ReenrollNeeded"
 
+// OlderOwner is the reason of the conflict that the node adds to its record
+// while the last owner has a lower incarnation than its own.
+const OlderOwner = "OlderOwner"
+
 const (
 	reenrollReport = "record %s has an older owner than this node: reenroll it with machine UUID %s and incarnation %d"
 	enrollReport   = "record %s is not on the API server: enroll it again with machine UUID %s and incarnation %d"

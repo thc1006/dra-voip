@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -91,6 +92,18 @@ func TestKubeClientGetConverts(t *testing.T) {
 	rs, err := c.List(t.Context())
 	if err != nil || len(rs) != 1 || !reflect.DeepEqual(rs[0], want) {
 		t.Errorf("List: %+v, %v; want %+v", rs, err, want)
+	}
+}
+
+// A record has its OlderOwner conflicts that are not acknowledged.
+func TestKubeClientOlderOwner(t *testing.T) {
+	e := labEO()
+	all := []v1alpha1.Conflict{{NodeName: "w2", Reason: endpoint.OlderOwner}, {NodeName: "w3", Reason: endpoint.OlderOwner},
+		{NodeName: "w4", Reason: "ForeignMachine"}, {NodeName: "w5", MachineUUID: uuidB, Reason: endpoint.OlderOwner}}
+	e.Status.Conflicts = all
+	r, err := NewClient(nil, &fakeEO{eo: e}, nil).Get(t.Context(), "lab.10.77.0.11")
+	if want := []v1alpha1.Conflict{all[1], all[3]}; err != nil || !slices.Equal(r.OlderOwner, want) {
+		t.Errorf("OlderOwner %v, %v; want %v, as conflictAck is 1", r.OlderOwner, err, want)
 	}
 }
 

@@ -958,6 +958,7 @@ The transfer refuses with a message that names the fix:
 | `machine UUID <UUID> is not node <node>'s systemUUID ...` | Use the UUID of step 3. |
 | `a transfer to another machine needs the reference of the old machine's fencing` | Give `-fencing-ref`. |
 | `a node reported "record <record> ... incarnation <n>"; settle that first` | Run the `enroll` or `reenroll` that it names, as step 1 of [After a restore](#after-a-restore-of-the-api-servers-data) says, then the transfer, from the machine in the message. If that machine is fenced and its Node is gone, or now belongs to another machine, delete its `ReenrollNeeded` Event in namespace `default` instead, as cluster-admin. When `<n>` is the incarnation of the last owner, fence the machine that must not serve the address, then delete the Event. |
+| `<record> has an OlderOwner conflict of node <node>: ...` | Reenroll the record on that node, as step 1 of [After a restore](#after-a-restore-of-the-api-servers-data) says, then transfer it from there. If the machine of that node is fenced and cannot come back, run `dra-voip-plan ack-conflicts -record <record>`, then the transfer. |
 | `<record> got <n> more conflicts while it was being written; ...` | Look at `status.conflicts` of the record, then run the transfer again. |
 | `<record> was transferred to node <node> with this fencing reference, and has <n> conflicts since; ...` | Look at the conflicts, then run `dra-voip-plan ack-conflicts -record <record>`, or transfer again with a new `-fencing-ref`. |
 
@@ -1496,11 +1497,19 @@ to the same machine.*
    `default` instead, as cluster-admin. Of two machines at the same incarnation, fence the one
    that must not serve the address, and delete its Event. *Not yet run from this guide.*
 
+   `<record> has an OlderOwner conflict of another machine, ...` means that a second machine
+   says that it had the record later than the last owner. Reenroll the one with the later
+   incarnation. When both have such a conflict, fence the other one, run
+   `dra-voip-plan ack-conflicts -record <record>`, and then the `reenroll`. If the record's
+   last owner is a third machine, keep that one stopped from before the `ack-conflicts` until
+   the `reenroll` is done. *Not yet run from this guide.*
+
    Run again with the same values, `reenroll` writes nothing. When the record got conflicts
    since, it fails with `<record> was reenrolled on node <node> at incarnation <n>, and has
-   <m> conflicts since`: look at `status.conflicts` of the record. For an `OlderOwner`
-   conflict, reenroll the record with the values that the node of the conflict reports.
-   Otherwise, run `dra-voip-plan ack-conflicts -record <record>`. *Not yet run from this
+   <m> conflicts since`: look at `status.conflicts` of the record, and then run
+   `dra-voip-plan ack-conflicts -record <record>`. With `and has an OlderOwner conflict of
+   node <node> since`, reenroll the record with the values that this node reports. If its
+   machine is fenced and cannot come back, run `ack-conflicts` instead. *Not yet run from this
    guide.*
 
 2. Repeat each retirement since the snapshot of a block that the record lists, as in

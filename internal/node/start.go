@@ -237,7 +237,7 @@ func (n *Node) reportOwner(ctx context.Context, l reconcile.Local, report func(r
 // and adds a conflict, which freezes the record for its older owner too.
 func (n *Node) refuseOlder(ctx context.Context, eo *v1alpha1.EndpointOwnership, l reconcile.Local) error {
 	n.reportOwner(ctx, l, endpoint.ReenrollReport)
-	return n.addConflict(ctx, eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation, "OlderOwner")
+	return n.addConflict(ctx, eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation, endpoint.OlderOwner)
 }
 
 // viewGone is state.View in reportGone; a seam for tests.

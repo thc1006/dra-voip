@@ -50,7 +50,10 @@ type Record struct {
 	ConflictAck              int64
 	// Conflicts is the length of status.conflicts.
 	Conflicts int64
-	Blocks    []v1alpha1.BlockEntry
+	// OlderOwner is the OlderOwner conflicts after the first ConflictAck
+	// conflicts.
+	OlderOwner []v1alpha1.Conflict
+	Blocks     []v1alpha1.BlockEntry
 	// RetiredClean is status.retiredBlocks, clean by block name.
 	RetiredClean map[string]bool
 }
@@ -242,7 +245,8 @@ type Ack struct {
 // write. The node must have sent that owner in a ReenrollNeeded Event, and a
 // record that another machine owns needs the reference of that one's fencing.
 // No node may have reported the record at a later incarnation, or at the same
-// one for another machine.
+// one for another machine, and no other machine may have an OlderOwner conflict
+// that is not acknowledged.
 // Run again, it writes nothing, and fails on conflicts that came since.
 func Reenroll(ctx context.Context, c Client, o ReenrollOptions) (Ack, error) {
 	if o.Incarnation < 1 {
@@ -270,12 +274,17 @@ func Reenroll(ctx context.Context, c Client, o ReenrollOptions) (Ack, error) {
 		seen = r.Conflicts
 		a := Ack{From: r.ConflictAck, To: r.Conflicts}
 		n := len(r.Owners)
+		other := slices.IndexFunc(r.OlderOwner, func(x v1alpha1.Conflict) bool { return x.MachineUUID != o.MachineUUID })
 		switch {
 		case n > 0 && sameOwner(r.Owners[n-1], mine):
 			// An earlier run appended it and acknowledged the conflicts
 			// then; it may have lost the reply. Later ones are not its own.
 			if err := reportedLater(ctx, c, name, o.MachineUUID, o.Incarnation); err != nil {
 				return Ack{}, err
+			}
+			if other >= 0 {
+				return Ack{}, fmt.Errorf("%s was reenrolled on node %s at incarnation %d, and has an OlderOwner conflict of node %s since: reenroll it on that node, "+
+					"or, if its machine is fenced and cannot come back, run ack-conflicts", name, o.Node, o.Incarnation, r.OlderOwner[other].NodeName)
 			}
 			if r.ConflictAck != r.Conflicts {
 				return Ack{}, fmt.Errorf("%s was reenrolled on node %s at incarnation %d, and has %d conflicts since; "+
@@ -292,6 +301,11 @@ func Reenroll(ctx context.Context, c Client, o ReenrollOptions) (Ack, error) {
 			}
 			if err := reportedLater(ctx, c, name, o.MachineUUID, o.Incarnation); err != nil {
 				return Ack{}, err
+			}
+			if other >= 0 {
+				x := r.OlderOwner[other]
+				return Ack{}, fmt.Errorf("%s has an OlderOwner conflict of another machine, %s of node %s: reenroll the one with the later incarnation; "+
+					"if both have such a conflict, fence the other and run ack-conflicts first", name, x.MachineUUID, x.NodeName)
 			}
 			mine.At = now()
 			r.Owners = append(r.Owners, mine)

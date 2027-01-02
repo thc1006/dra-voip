@@ -576,7 +576,11 @@ func TestReenrollRerunAcksNothingNew(t *testing.T) {
 		want  string
 	}{
 		"a conflict": {func(c *fakeClient) { c.records[eo].Conflicts++ }, "1 conflicts since"},
-		"a report":   {func(c *fakeClient) { c.reports["w2"] = []string{later} }, later},
+		"an OlderOwner conflict": {func(c *fakeClient) {
+			c.records[eo].Conflicts++
+			c.records[eo].OlderOwner = []v1alpha1.Conflict{{NodeName: "w3", MachineUUID: uuidB}}
+		}, "OlderOwner conflict of node w3 since: reenroll it on that node"},
+		"a report": {func(c *fakeClient) { c.reports["w2"] = []string{later} }, later},
 		"both": {func(c *fakeClient) {
 			c.records[eo].Conflicts++
 			c.reports["w2"] = []string{later}
@@ -594,6 +598,34 @@ func TestReenrollRerunAcksNothingNew(t *testing.T) {
 		if r := c.records[eo]; err == nil || !strings.Contains(err.Error(), tc.want) || c.updates != 1 || r.ConflictAck != 3 {
 			t.Errorf("%s since: %v, %d updates, conflictAck %d; want an error with %q, 1 update, conflictAck 3",
 				name, err, c.updates, r.ConflictAck, tc.want)
+		}
+	}
+}
+
+// A reenroll acknowledges the OlderOwner conflicts of its own machine, and
+// writes nothing while another machine has one open.
+func TestReenrollOlderOwner(t *testing.T) {
+	own := v1alpha1.Conflict{NodeName: "w1", MachineUUID: uuidA}
+	for _, tc := range []struct {
+		name string
+		open []v1alpha1.Conflict
+		ok   bool
+	}{
+		{"its own", []v1alpha1.Conflict{own, own}, true},
+		{"its own and another node's", []v1alpha1.Conflict{own, {NodeName: "w3", MachineUUID: uuidB}}, false},
+		{"another machine of its node", []v1alpha1.Conflict{{NodeName: "w1", MachineUUID: uuidB}}, false},
+	} {
+		c := newFake()
+		enrolled(c, 3)
+		c.records[eo].OlderOwner = tc.open
+		o := reported(uuidA, "w1", 5)
+		c.report(o)
+		a, err := Reenroll(t.Context(), c, o)
+		if r := c.records[eo]; a.Appended != tc.ok || (r.ConflictAck == 3) != tc.ok || (c.updates == 1) != tc.ok {
+			t.Errorf("%s: %+v, %v, conflictAck %d, %d updates; want ok %t", tc.name, a, err, r.ConflictAck, c.updates, tc.ok)
+		}
+		if want := "OlderOwner conflict of another machine, " + uuidB; !tc.ok && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("%s: %v, want an error with %q", tc.name, err, want)
 		}
 	}
 }
