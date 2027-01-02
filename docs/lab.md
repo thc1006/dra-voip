@@ -936,6 +936,7 @@ them are PASS. It prints no verdict if one of these files is missing, or if:
 - the runs are of more than one commit;
 - a `verdict.json` has another case, observation or verdict than the `run.json` beside it;
 - a verdict does not follow from the observations beside it;
+- a run in `also` is not the run of the same variant beside `also`;
 - `SHA256SUMS` has anything but one line, with the hash of the summary beside it;
 - `end-revert.txt` is not empty, or `end-check.txt` has a check that failed.
 

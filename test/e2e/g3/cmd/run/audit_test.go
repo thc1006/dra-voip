@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -229,6 +230,17 @@ func TestAuditSeriesJudges(t *testing.T) {
 	dirs = formalM17(t, oneHead, hold, hold)
 	rewrite(t, filepath.Join(dirs[0], "M17"), `"value": "PASS"`, `"value": "PASS", "reasons": ["x"]`, "bound/run.json", "series-2-attempt-1.json", "SHA256SUMS")
 	wantNone(t, dirs, "verdict than run.json")
+}
+
+// Two attempts with the same seed have the same plan, but the runs in also
+// have to be those of the attempt.
+func TestAuditSeriesOtherAlso(t *testing.T) {
+	dirs, others := formalM17(t, oneHead, hold, hold), formalM17(t, oneHead, hold, hold)
+	also := filepath.Join(dirs[0], "M17", "also")
+	if err := errors.Join(os.Rename(also, also+"-own"), os.Rename(filepath.Join(others[0], "M17", "also"), also)); err != nil {
+		t.Fatal(err)
+	}
+	wantNone(t, dirs, "has another run than")
 }
 
 func TestAuditSeriesOneCommit(t *testing.T) {
