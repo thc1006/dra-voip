@@ -41,7 +41,7 @@ limitations under the License.
 // the blocks of DIR/manifests.yaml.
 // judge -formal judges DIR/call, a formal G0b-format run, by the oracle
 // its run.json names and by the checks of the run but heard, with those
-// of -refreshed for M15-P2, nat-callee-bye for N01 and N02 and path-rollback
+// of -refreshed for M15-P2, nat-callee-bye for N01 and N02 and path-restore
 // for M19 and NG15, which go into its run.json with their files,
 // copied to DIR/call/g2, and for an M01 run writes M02's run of the call
 // to DIR/m02/run.json, M15-MVP's to DIR/m15/run.json, M21's to
@@ -463,7 +463,7 @@ func formal(dir, call string) (runjson.Run, error) {
 	}
 	if g0b.Reoffers(r.CaseID) {
 		judgments = func(dir, call string, _, _ time.Time) ([]runjson.Judgment, []runjson.File, error) {
-			return sip.RolledBackJudgments(dir, call, r)
+			return sip.RestoredJudgments(dir, call, r)
 		}
 	}
 	js, files, err := judgments(dir, call, r.Start, r.End)

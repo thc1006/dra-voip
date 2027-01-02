@@ -43,8 +43,9 @@
 # takes ua-a's calls from any port, for M15-P2 Kamailio relays UPDATEs
 # without SDP, for F05 the call is over SRTP, and for M01-DTLS over
 # DTLS-SRTP. The dtls of M19 and of NG15 is such a call too, but Kamailio
-# lets a re-INVITE change the codec and rolls a rejected one back, on relays
-# with the lab build's RTPengine 26.3. OUT gets what
+# lets a re-INVITE change the codec and restores the call after a rejected
+# one, with kamailio.rollback set, on relays with the lab build's RTPengine
+# 26.3. OUT gets what
 # path judge reads, with each setting of g2.cfg read back before and after
 # the call in record/g2/cfg-reads.json, the other relay's journal as ng-RELAY.journal,
 # Kamailio's Pod after the call, verdict.txt and run.json, whose case,

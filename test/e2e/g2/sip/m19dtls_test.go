@@ -29,23 +29,27 @@ import (
 	"testing"
 	"time"
 
-	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/capture/pcaptest"
 	"github.com/thc1006/dra-voip/test/media/runjson"
-	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// refusedRun is m19Run up to its second re-INVITE, with the first as ua-a
-// sent it and its refusal as ua-a got it, and the call's ID.
+// refusedRun is ng15Run up to its second re-INVITE, with no rollback, the
+// relay's ok to each restore request, the first re-INVITE as ua-a sent it and
+// its refusal as ua-a got it, and the call's ID.
 func refusedRun(t *testing.T) (Run, string) {
 	t.Helper()
-	r, queries, _ := m19Run(t)
-	id := queries[0].CallID
+	r, queries, _ := ng15Run(t)
+	id, gate := queries[0].CallID, netip.MustParseAddrPort(queries[0].Relay)
 	drop(&r, func(u capture.UDP) bool {
-		return bytes.Contains(u.Payload, []byte(" 3 INVITE")) || bytes.Contains(u.Payload, []byte(requestPrefix(id, 3)))
+		return bytes.Contains(u.Payload, []byte(" 3 INVITE")) || bytes.Contains(u.Payload, []byte(requestPrefix(id, 3))) || bytes.Contains(u.Payload, []byte(rollbackCall))
 	})
+	for _, u := range r.Bridge {
+		if cookie, rest, _ := bytes.Cut(u.Payload, []byte(" ")); bytes.Contains(rest, []byte("c-v1-x")) {
+			r = withUDP(r, u.At.Add(time.Millisecond), capture.UDP{Src: gate, Dst: kamNG, Payload: append(slices.Clone(cookie), " d6:result2:oke"...)})
+		}
+	}
 	offered, refused := holding(r, requestPrefix(id, 2)), holding(r, "488 Not")
 	return withSIP(withSIP(r, refused.Add(time.Millisecond), kamSIP, uaASIP, "SIP/2.0 488 Not Acceptable Here", "2 INVITE", id),
 		offered.Add(-time.Millisecond), uaASIP, kamSIP, "INVITE sip:ua-b@10.77.0.22:5060 SIP/2.0", "2 INVITE", id), id
@@ -71,26 +75,21 @@ func withUDP(r Run, at time.Time, u capture.UDP) Run {
 	return r
 }
 
-// pathRun writes of the path run r what readRefused reads, with log as the
-// log of the call's relay, whose name it returns.
-func pathRun(t *testing.T, r Run, log string) (dir, call, relay string) {
+// pathRun writes of the path run r what readRefused reads.
+func pathRun(t *testing.T, r Run) (dir, call string) {
 	t.Helper()
 	dir = t.TempDir()
 	call = filepath.Join(dir, "call")
-	relay = r.Topology.Relays[slices.IndexFunc(r.Topology.Relays, func(x topology.Relay) bool { return x.SetID == r.Topology.Sets["ua-a"] })].Name
 	top, err := json.Marshal(r.Topology)
-	re, rerr := json.Marshal(v1alpha1.RelayEpoch{Spec: v1alpha1.RelayEpochSpec{Epoch: "ep-1"}})
-	if err := errors.Join(err, rerr, os.MkdirAll(filepath.Join(call, "capture"), 0o755), os.MkdirAll(filepath.Join(dir, "summary"), 0o755),
-		os.WriteFile(filepath.Join(call, "topology.json"), top, 0o644), os.WriteFile(filepath.Join(dir, "relayepoch.json"), re, 0o644),
-		os.WriteFile(filepath.Join(dir, "summary", "relay-"+relay+".log"), []byte(log), 0o644)); err != nil {
+	if err := errors.Join(err, os.MkdirAll(filepath.Join(call, "capture"), 0o755), os.WriteFile(filepath.Join(call, "topology.json"), top, 0o644)); err != nil {
 		t.Fatal(err)
 	}
 	pcaptest.WriteUDP(t, filepath.Join(call, "capture", "bridge.pcap"), r.Bridge)
-	return dir, call, relay
+	return dir, call
 }
 
-// The run passes only if ua-b refused the one re-INVITE and the relay
-// rolled it back. What a capture that is not whole lacks voids it.
+// The run passes only if ua-b refused the one re-INVITE and the relay took
+// the restore. What a capture that is not whole lacks voids it.
 func TestReadRefused(t *testing.T) {
 	t.Parallel()
 	good, id := refusedRun(t)
@@ -112,86 +111,62 @@ func TestReadRefused(t *testing.T) {
 		}
 	}
 	same := func(r Run) Run { return r }
+	// toGate adds payload, sent as the restore's offer 1 ms after it.
 	toGate := func(r Run, payload []byte) Run {
-		u := r.Bridge[slices.IndexFunc(r.Bridge, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte(rollbackCall)) })]
+		u := r.Bridge[slices.IndexFunc(r.Bridge, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte("-xo")) })]
 		u.Payload = payload
 		return withUDP(r, u.At.Add(time.Millisecond), u)
 	}
-	rolled := m19Log(id, "1")
 	for _, tc := range []struct {
 		name string
 		edit func(Run) Run
-		log  string
 		cut  string // the part of the bridge capture's health that is not OK
 		gone string // a file that is missing
 		want string
 		why  string
 	}{
-		{"rolled back", same, rolled, "", "", "holds", ""},
+		{"restored", same, "", "", "holds", ""},
 		{"relays in another order", func(r Run) Run {
 			r.Topology.Relays = slices.Clone(r.Topology.Relays)
 			slices.Reverse(r.Topology.Relays)
 			return r
-		}, rolled, "", "", "holds", ""},
-		{"nothing to roll back", same, m19Log(id, "0"), "", "", "fail", "rolled-back 0"},
-		{"a rollback not logged", same, m19Log(id), "", "", "fail", "logged no rollback"},
-		{"no log", same, "", "", "", "void", "the relay's log"},
-		{"another epoch's log", same, strings.Replace(rolled, "ep-1", "ep-2", 1), "", "", "void", "epoch ep-1"},
-		{"no re-INVITE", func(r Run) Run { return gone(requestPrefix(id, 2))(gone(" 2 INVITE")(r)) }, m19Log(id), "", "", "void", "no re-INVITE"},
-		{"two re-INVITEs rolled back", func(r Run) Run {
-			full, _, _ := m19Run(t)
-			second := holding(full, requestPrefix(id, 3))
-			for _, u := range full.Bridge {
-				if bytes.Contains(u.Payload, []byte(" 3 INVITE")) || bytes.Contains(u.Payload, []byte(requestPrefix(id, 3))) {
-					r = withUDP(r, u.At, u)
-				}
-			}
-			r = withSIP(r, second.Add(-time.Millisecond), uaASIP, kamSIP, "INVITE sip:ua-b@10.77.0.22:5060 SIP/2.0", "3 INVITE", id)
-			return withSIP(r, second.Add(time.Second), kamSIP, uaASIP, "SIP/2.0 491 Request Pending", "3 INVITE", id)
-		}, m19Log(id, "1", "1"), "", "", "fail", "2 re-INVITEs"},
-		{"no track-state", edit("-ro", "11:track-state", "5:other"), rolled, "", "", "fail", "no flag track-state"},
-		{"a restore after the rollback", func(r Run) Run {
-			q := ngDatagram(1, kamNG, kamNG, "command", "offer", "call-id", id, "dra-request-id", requestPrefix(id, 2)+"c-xo")
-			return toGate(r, q.Payload)
-		}, rolled, "", "", "fail", "restored"},
-		{"a rollback before the offer", func(r Run) Run {
-			i := slices.IndexFunc(r.Bridge, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte(rollbackCall)) })
-			u := r.Bridge[i]
-			r.Bridge = slices.Delete(slices.Clone(r.Bridge), i, i+1)
-			return withUDP(r, holding(r, requestPrefix(id, 2)).Add(-time.Millisecond), u)
-		}, rolled, "", "", "fail", "before its offer"},
-		{"no rollback", gone(rollbackCall), rolled, "", "", "fail", "no query"},
-		{"no rollback, capture not ready", gone(rollbackCall), rolled, "ready", "", "void", "no query"},
-		{"no rollback, capture cut", gone(rollbackCall), rolled, "stop", "", "void", "no query"},
-		{"no rollback, capture dropped", gone(rollbackCall), rolled, "drops", "", "void", "no query"},
-		{"no rollback, another capture whole", gone(rollbackCall), rolled, "name", "", "void", "no query"},
-		{"junk to the gate", func(r Run) Run { return toGate(r, []byte("junk")) }, rolled, "", "", "void", "the bridge capture"},
-		{"junk for the rollback", func(r Run) Run { return gone(rollbackCall)(toGate(r, []byte("junk"))) }, rolled, "", "", "void", "no query"},
-		{"no answer", gone("488 Not"), rolled, "", "", "fail", "ua-b sent no final response"},
+		}, "", "", "holds", ""},
+		{"no re-INVITE", func(r Run) Run { return gone(requestPrefix(id, 2))(gone(" 2 INVITE")(r)) }, "", "", "void", "no re-INVITE"},
+		{"two re-INVITEs", func(r Run) Run {
+			return withSIP(r, holding(r, "488 Not").Add(time.Second), uaASIP, kamSIP, "INVITE sip:ua-b@10.77.0.22:5060 SIP/2.0", "3 INVITE", id)
+		}, "", "", "fail", "2 re-INVITEs"},
+		{"a rollback too", func(r Run) Run {
+			return toGate(r, ngDatagram(1, kamNG, kamNG, "command", "query", "call-id", rollbackCall+id).Payload)
+		}, "", "", "fail", "asked the relay for a rollback"},
+		{"another SDP restored", edit("-xo", "m=audio", "m=video"), "", "", "fail", "has not the SDP"},
+		{"a refused restore", edit(" d6:result2:ok", "2:ok", "5:error"), "", "", "fail", `with "error", want ok`},
+		{"a restore without a reply", gone(" d6:result2:ok"), "", "", "fail", "no reply of the relay"},
+		{"a restore without its answer", gone("-xa"), "", "", "fail", "no answer"},
+		{"no restore", gone("c-v1-x"), "", "", "fail", "no offer"},
+		{"no restore, capture not ready", gone("c-v1-x"), "ready", "", "void", "no offer"},
+		{"no restore, capture cut", gone("c-v1-x"), "stop", "", "void", "no offer"},
+		{"no restore, capture dropped", gone("c-v1-x"), "drops", "", "void", "no offer"},
+		{"no restore, another capture whole", gone("c-v1-x"), "name", "", "void", "no offer"},
+		{"junk to the gate", func(r Run) Run { return toGate(r, []byte("junk")) }, "", "", "void", "the bridge capture"},
+		{"no answer", gone("488 Not"), "", "", "fail", "ua-b sent no final response"},
 		{"refused by Kamailio itself", func(r Run) Run {
 			drop(&r, func(u capture.UDP) bool { return u.Src == uaBSIP && bytes.Contains(u.Payload, []byte("488 Not")) })
 			return r
-		}, rolled, "", "", "fail", "ua-b sent no final response"},
+		}, "", "", "fail", "ua-b sent no final response"},
 		{"no answer to ua-a", func(r Run) Run {
 			drop(&r, func(u capture.UDP) bool { return u.Dst == uaASIP && bytes.Contains(u.Payload, []byte("488 Not")) })
 			return r
-		}, rolled, "", "", "fail", "ua-a got no final response"},
-		{"accepted", edit("488 Not", "488 Not", "200 Not"), rolled, "", "", "fail", "ua-b sent 200"},
-		{"no topology.json", same, rolled, "", "call/topology.json", "void", "topology.json"},
-		{"no bridge.pcap", same, rolled, "", "call/capture/bridge.pcap", "void", "bridge.pcap"},
-		{"no relayepoch.json", same, rolled, "", "relayepoch.json", "void", "epoch"},
-		{"no relayepoch.json, nothing to roll back", same, m19Log(id, "0"), "", "relayepoch.json", "fail", "rolled-back 0"},
+		}, "", "", "fail", "ua-a got no final response"},
+		{"accepted", edit("488 Not", "488 Not", "200 Not"), "", "", "fail", "ua-b sent 200"},
+		{"no topology.json", same, "", "call/topology.json", "void", "topology.json"},
+		{"no bridge.pcap", same, "", "call/capture/bridge.pcap", "void", "bridge.pcap"},
 	} {
 		r := good
 		r.Bridge = slices.Clone(good.Bridge)
-		r = tc.edit(r)
-		dir, call, relay := pathRun(t, r, tc.log)
+		dir, call := pathRun(t, tc.edit(r))
 		if tc.gone != "" {
 			if err := os.Remove(filepath.Join(dir, tc.gone)); err != nil {
 				t.Fatal(err)
-			}
-			if tc.gone != "relayepoch.json" {
-				relay = "" // not known
 			}
 		}
 		h := runjson.CaptureHealth{Capture: "bridge"}
@@ -199,22 +174,22 @@ func TestReadRefused(t *testing.T) {
 		if tc.cut == "name" {
 			h.Capture = "tap-lm-ua-1"
 		}
-		o, name := readRefused(dir, call, runjson.Run{CaptureHealth: []runjson.CaptureHealth{h}})
-		if string(o.Result) != tc.want || name != relay || !strings.Contains(fmt.Sprint(o.Reasons), tc.why) {
-			t.Errorf("%s: %s %q of %q, want %s for %q of %q", tc.name, o.Result, o.Reasons, name, tc.want, tc.why, relay)
+		o := readRefused(dir, call, runjson.Run{CaptureHealth: []runjson.CaptureHealth{h}})
+		if string(o.Result) != tc.want || !strings.Contains(fmt.Sprint(o.Reasons), tc.why) {
+			t.Errorf("%s: %s %q, want %s for %q", tc.name, o.Result, o.Reasons, tc.want, tc.why)
 		}
 	}
 }
 
-// A run of M19's dtls keeps the path's judgments, and path-rollback rests on
-// the bridge capture, the relay's epoch and its log.
-func TestRolledBackJudgments(t *testing.T) {
+// A run of M19's dtls keeps the path's judgments, and path-restore rests on
+// the bridge capture.
+func TestRestoredJudgments(t *testing.T) {
 	t.Parallel()
-	good, id := refusedRun(t)
-	dir, call, relay := pathRun(t, good, m19Log(id, "1"))
+	good, _ := refusedRun(t)
+	dir, call := pathRun(t, good)
 	r := runjson.Run{Files: []runjson.File{{ID: "bridge-pcap"}}}
 	path, _, err := g2.Judgments(dir, call, r.Start, r.End)
-	js, _, jerr := RolledBackJudgments(dir, call, r)
+	js, _, jerr := RestoredJudgments(dir, call, r)
 	if err != nil || jerr != nil || len(path) == 0 || len(js) != len(path)+1 {
 		t.Fatalf("%d judgments, %v, of a path run with %d, %v", len(js), jerr, len(path), err)
 	}
@@ -223,8 +198,7 @@ func TestRolledBackJudgments(t *testing.T) {
 			t.Errorf("judgment %d is %s, want the path's %s", i, js[i].ID, j.ID)
 		}
 	}
-	j := js[len(path)]
-	if want := []runjson.ID{"bridge-pcap", "g2-relayepoch", runjson.ID("g2-" + relay + "-log")}; j.ID != "path-rollback" || j.Kind != "path" || !slices.Equal(j.Evidence, want) {
-		t.Errorf("%s of kind %s on %q, want path-rollback of kind path on %q", j.ID, j.Kind, j.Evidence, want)
+	if j := js[len(path)]; j.ID != "path-restore" || j.Kind != "path" || !slices.Equal(j.Evidence, []runjson.ID{"bridge-pcap"}) {
+		t.Errorf("%s of kind %s on %q, want path-restore of kind path on bridge-pcap", j.ID, j.Kind, j.Evidence)
 	}
 }

@@ -733,9 +733,9 @@ func TestFormalAnswered(t *testing.T) {
 }
 
 // Only M15-P2 is also judged on its refreshes and the sound of its call, only
-// M19 and NG15 on their rollback, and only N01 and N02 on the callee's BYE.
+// M19 and NG15 on their restore, and only N01 and N02 on the callee's BYE.
 func TestFormalRefreshed(t *testing.T) {
-	for caseID, want := range map[string][]runjson.ID{"M01": nil, "M15-P2": {"m15-session-refresh", "m15-heard-throughout", "m15-own-tone"}, "M19": {"path-rollback"}, "NG15": {"path-rollback"},
+	for caseID, want := range map[string][]runjson.ID{"M01": nil, "M15-P2": {"m15-session-refresh", "m15-heard-throughout", "m15-own-tone"}, "M19": {"path-restore"}, "NG15": {"path-restore"},
 		"N01": {"nat-callee-bye"}, "N02": {"nat-callee-bye"}} {
 		dir, call := recordRun(t, "sha256:"+strings.Repeat("7", 64), "1(7) NOTICE: <script>: G2-READY\n")
 		r := readRun(t, call)
@@ -752,7 +752,7 @@ func TestFormalRefreshed(t *testing.T) {
 		}
 		var got []runjson.ID
 		for _, j := range *js {
-			if strings.HasPrefix(string(j.ID), "m15-") || j.ID == "path-rollback" || j.ID == "nat-callee-bye" {
+			if strings.HasPrefix(string(j.ID), "m15-") || j.ID == "path-restore" || j.ID == "nat-callee-bye" {
 				got = append(got, j.ID)
 			}
 		}
