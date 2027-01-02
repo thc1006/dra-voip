@@ -900,11 +900,13 @@ stage has to hold too. Make this second stage in the same clone, at the same com
 `d11-stage`, and give the runner `-stage=$HOME/d08-stage`:
 
 ```
-hack/lab/g2stage.sh -base <commit> _output/d08-stage
+hack/lab/g2stage.sh -base e1dd36456772b159acd48a8a897092a8d7e44555e17dd1da53a6eff6cd46b154 _output/d08-stage
 scp -r _output/d08-stage <lab-host>:d08-stage
 ```
 
-`<commit>` is an earlier commit of main. Its `SupportedSchemas` in
+The stage was made with that older commit when this guide was followed. D08's formal series
+started from `c4f02e65e58903041f4b4a23dd127cbbe336ffe608b2af0f82491bda8290d0d7`. Another
+earlier commit of main can stand in its place. Its `SupportedSchemas` in
 [internal/state/schema.go](../internal/state/schema.go) must have the `TargetSchema` of the
 stage's commit, or the older dra-voip-node does not start again in `node-rolled-back`.
 
