@@ -416,7 +416,8 @@ func TestForwarded(t *testing.T) {
 	}
 }
 
-// With ua-b's own capture cut, the one at the NAT still shows that
+// Each packet of ua-b's has to come from the relay itself, soon after ua-b
+// sent it. With ua-b's own capture cut, the one at the NAT still shows that
 // the relay sent none.
 func TestForwardedCutSender(t *testing.T) {
 	ep := func(s string) judge.Endpoint { return judge.Endpoint{RTP: netip.MustParseAddrPort(s)} }
@@ -441,6 +442,8 @@ func TestForwardedCutSender(t *testing.T) {
 		{"ua-a's", [][]byte{pkt(1, 80, 1), pkt(2, 160, 1)}, false, judge.Fail},
 		{"another sequence number", [][]byte{pkt(3, 80, 2), pkt(4, 160, 2)}, false, judge.Fail},
 		{"another timestamp", [][]byte{pkt(1, 90, 2), pkt(2, 170, 2)}, false, judge.Fail},
+		{"an old one again", [][]byte{b1, b1}, false, judge.Fail},
+		{"one that ua-b sent later", [][]byte{b2, b2}, false, judge.Fail},
 		{"ua-b's, cut", [][]byte{b1, b2}, true, judge.Void},
 		{"ua-a's, cut", [][]byte{pkt(1, 80, 1), pkt(2, 160, 1)}, true, judge.Void},
 		{"none, cut", nil, true, judge.Fail},
