@@ -313,13 +313,14 @@ const (
 	startedLater  = "42 (kube-apiserver) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 99999999999 0"
 )
 
-// fakeProc makes procDir a directory with files.
+// fakeProc makes procDir a directory with files, whose modification times
+// are old, as those of files copied with their times.
 func fakeProc(t *testing.T, files map[string]string) {
 	t.Helper()
 	procDir = t.TempDir()
 	for name, body := range files {
 		p := filepath.Join(procDir, name)
-		if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o700), os.WriteFile(p, []byte(body), 0o600)); err != nil {
+		if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o700), os.WriteFile(p, []byte(body), 0o600), os.Chtimes(p, time.Time{}, time.Unix(1, 0))); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -360,6 +361,33 @@ func TestPodSecurityDefaultRefused(t *testing.T) {
 		if got, err := podSecurityDefault(); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %q, %v, want an error with %q", c.name, got, err, c.want)
 		}
+	}
+}
+
+// The plugin's own file counts too, here the only one that changed.
+func TestEnforceDefaultOwnFileChanged(t *testing.T) {
+	root := t.TempDir()
+	write := func(name, body string) {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("ac.yaml", "plugins:\n- name: PodSecurity\n  path: ps.yaml\n")
+	start := time.Now()
+	// The clock of change times can be some milliseconds behind.
+	for changed := start; !changed.After(start); {
+		if time.Since(start) > 10*time.Second {
+			t.Fatal("no change time after 10 s")
+		}
+		write("ps.yaml", "defaults: {enforce: baseline}\n")
+		var st unix.Stat_t
+		if err := unix.Stat(filepath.Join(root, "ps.yaml"), &st); err != nil {
+			t.Fatal(err)
+		}
+		changed = time.Unix(st.Ctim.Unix())
+	}
+	if got, err := enforceDefault(root, "ac.yaml", start); err == nil || !strings.Contains(err.Error(), "ps.yaml changed after kube-apiserver started") {
+		t.Errorf("%q, %v, want an error that ps.yaml changed", got, err)
 	}
 }
 
