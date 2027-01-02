@@ -260,7 +260,10 @@ sends a request within a dialog, such as a BYE, to the address in the user agent
 Contact, which behind a NAT may be a private one. With `kamailio.natAlias`, off by
 default, [g2.cfg](../config/kamailio/g2.cfg)'s `WITH_NAT_ALIAS` gives the Contact of
 such a user agent an alias of the address it sent from, and Kamailio sends those requests
-there.
+there. Kamailio sends a reply to the port a request came from only if the request's Via has
+`rport` ([RFC 3581](https://www.rfc-editor.org/rfc/rfc3581)), and otherwise to the port in the Via.
+A user agent behind a NAT that changes ports has to send `rport`, also with
+`kamailio.natAlias`.
 
 ## A late sender can be heard while the callee rings
 
