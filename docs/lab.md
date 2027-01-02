@@ -1006,6 +1006,9 @@ directory, and says why for each case that it prints no verdict of. It takes B01
 `audit-series` refuses, as those are judged from pairs of runs. A check does not count for
 [docs/acceptance.md](acceptance.md), which takes formal series only.
 
+For M19 and NG15 both print `without dtls`: `g2path.sh` runs the variant `dtls`, and the case is
+PASS only if its series is PASS too.
+
 `-commit` is the commit of the clone that the check ran from. Only with `-preflight` does a check
 refuse a stage of another commit.
 

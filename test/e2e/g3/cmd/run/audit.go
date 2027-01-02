@@ -78,7 +78,7 @@ func auditSeries(args []string, stdout, stderr io.Writer) int {
 		if v != "PASS" {
 			code = 1
 		}
-		_, _ = fmt.Fprintf(stdout, "%s series %d: %s %q\n", id, *series, v, verdicts[id])
+		_, _ = fmt.Fprintf(stdout, "%s series %d%s: %s %q\n", id, *series, without(id), v, verdicts[id])
 	}
 	return code
 }
@@ -121,7 +121,7 @@ func auditCheck(args []string, stdout, stderr io.Writer) int {
 			continue
 		}
 		for _, s := range sums {
-			_, _ = fmt.Fprintf(stdout, "%s series %d attempt %d: %s %q\n", s.CaseID, s.Series, s.Attempt, s.Verdict, s.Reasons)
+			_, _ = fmt.Fprintf(stdout, "%s series %d attempt %d%s: %s %q\n", s.CaseID, s.Series, s.Attempt, without(s.CaseID), s.Verdict, s.Reasons)
 			code = max(code, status(s, nil))
 		}
 	}
