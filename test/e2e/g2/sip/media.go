@@ -695,7 +695,10 @@ func (w Way) unproven(up []Packet, g gap) string {
 // packets returns the RTP packets that the capture has to dst.
 func (w Way) packets(dst netip.AddrPort) (ps []Packet) {
 	for _, u := range w.Bridge {
-		if h, _, err := rtp.Parse(u.Payload); err == nil && u.Dst == dst {
+		if u.Dst != dst {
+			continue
+		}
+		if h, _, err := rtp.Parse(u.Payload); err == nil {
 			ps = append(ps, Packet{At: u.At, SSRC: h.SSRC, Seq: h.Seq, TS: h.Timestamp})
 		}
 	}
@@ -927,7 +930,7 @@ type packetID struct {
 func (p Packet) id() packetID { return packetID{p.SSRC, p.Seq, p.TS} }
 
 func sent(out []Packet) map[packetID]Packet {
-	m := map[packetID]Packet{}
+	m := make(map[packetID]Packet, len(out))
 	for _, p := range out {
 		m[p.id()] = p
 	}
