@@ -70,7 +70,11 @@ ID and passes the turn on over one TCP connection, and `http.json` keeps both
 with the answer. The first worker has to have the first turn, or to have refused
 it with `eviction pending`, and the second worker the other one. Run it both
 ways, as only the gateway's own connection meets the worker that is gone. The
-IDs are what the workers say of themselves. Nothing here replaces an Actor, and no
+IDs are what the workers say of themselves.
+
+`--saved` makes no call and checks the files in the output directory again. It
+needs `--observe` if the calls were made with it, and fails with it if they were
+not. It cannot tell a call from files that somebody wrote to fit. Nothing here replaces an Actor, and no
 call says how long a replacement takes.
 
 ### Measure an interruption and the pacing

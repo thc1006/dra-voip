@@ -24,8 +24,9 @@ import threading
 import unittest
 from pathlib import Path
 
-from check_replacement import call, check_events, check_http, observer
+from check_replacement import call, check_events, check_http, judge, observer, recheck
 from demo import loop
+from loopback import LOUD, RTP, rtp
 from test_check_eviction import FAKE
 
 NOBODY = dict(Actor="", Activation="", Worker="")
@@ -102,6 +103,33 @@ class TestCheckReplacement(unittest.TestCase):
                 rows = copy.deepcopy(rows)
                 change(rows)
                 check_http(log(first), ["a", "b"], rows, evicted)
+
+    def test_recheck(self):
+        packets = rtp([LOUD] * 60)
+        packets[30] = RTP.pack(128, 128, 30, 4800, 12345) + LOUD
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            receiver = root/"voice-receiver"
+            receiver.write_text("#!/bin/sh\necho '{}'\n")
+            receiver.chmod(0o700)
+            for name, value in (("events", log(ANSWERED)), ("workers", ["a", "b"]),
+                                ("packets", [(0, p.hex()) for p in packets])):
+                (root/f"{name}.json").write_text(json.dumps(value))
+            judge(root, root, root, False, False)
+            self.assertEqual(recheck(root, root, False, False), ["s", "a", "b"])
+            with self.assertRaisesRegex(RuntimeError, "http.json"):
+                recheck(root, root, False, True)
+            for name in ("plan.json", "call.wav", "report.json"):
+                was = (root/name).read_bytes()
+                (root/name).write_bytes(was[:-1] + b"!")
+                with self.subTest(name), self.assertRaisesRegex(RuntimeError, "as made again"):
+                    recheck(root, root, False, False)
+                (root/name).write_bytes(was)
+            (root/"http.json").write_text("[]")
+            with self.assertRaisesRegex(RuntimeError, "http.json"):
+                recheck(root, root, False, False)
+            with self.assertRaisesRegex(RuntimeError, "unexpected turns"):
+                recheck(root, root, False, True)
 
 
 class TestObserver(unittest.TestCase):
