@@ -163,6 +163,6 @@ func (n *Node) blockFrozen(block string) bool {
 	if n.frozen.Load() {
 		return true
 	}
-	unlisted := n.unlisted.Load()
-	return unlisted != nil && slices.Contains(*unlisted, block)
+	withheld := n.withheld.Load()
+	return withheld != nil && slices.Contains(*withheld, block)
 }

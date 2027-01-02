@@ -62,9 +62,10 @@ type fakeAPI struct {
 	history  []*v1alpha1.EndpointOwnership
 	requests int // Gets and status writes
 	// onCAS runs when a status write names a txnID, and onRequest when
-	// one writes a new witness request.
+	// one writes a new witness request. onGet runs once, after the next Get.
 	onCAS      func()
 	onRequest  func()
+	onGet      func()
 	listHangs  int // List waits for its ctx to end this many times first
 	listErrs   int // List fails this many times next
 	lists      int // List calls
@@ -99,6 +100,10 @@ func (a *fakeAPI) other(name string) *v1alpha1.EndpointOwnership {
 func (a *fakeAPI) Get(ctx context.Context, name string) (*v1alpha1.EndpointOwnership, time.Time, error) {
 	locks.NoAPI(ctx)
 	a.mu.Lock()
+	if a.onGet != nil {
+		defer a.onGet()
+		a.onGet = nil
+	}
 	defer a.mu.Unlock()
 	a.requests++
 	if o := a.other(name); o != nil {

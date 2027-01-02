@@ -371,6 +371,28 @@ func TestPrepareRecordUnreadPublishesFrozen(t *testing.T) {
 	}
 }
 
+// A Prepare refused because the record does not list the block publishes it
+// Frozen, until RetireBlocks finds it listed again.
+func TestPrepareUnlistedPublishesFrozen(t *testing.T) {
+	tn, pb, other, taints := publishAvailable(t)
+	eo := tn.record()
+	tn.unlist(testBlock)
+	if _, err := tn.prepare(t); err == nil || !strings.Contains(err.Error(), "does not list block") {
+		t.Fatalf("Prepare = %v, want the block not listed", err)
+	}
+	if want := (taintsPlugin{testBlock: "Frozen", other: ""}); !maps.Equal(taints, want) {
+		t.Errorf("published taints %v, want %v", taints, want)
+	}
+	tn.restore(eo)
+	if err := tn.RetireBlocks(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	pb.republish(t, tn)
+	if want := (taintsPlugin{testBlock: "", other: ""}); !maps.Equal(taints, want) {
+		t.Errorf("published taints %v once listed again, want %v", taints, want)
+	}
+}
+
 // A Prepare whose kubelet gives up while the grant commits fails with its
 // block published Prepared. The other block keeps its taint.
 func TestFailedPreparePublishesTaint(t *testing.T) {

@@ -45,6 +45,7 @@ import (
 // not. A block that the record does not list gets a BlockNotInRecord Event,
 // and is published Frozen while it is Available.
 func (n *Node) RetireBlocks(ctx context.Context) error {
+	noted := n.withheld.Load()
 	eo, err := n.readRecord(ctx)
 	if err != nil {
 		return err
@@ -55,7 +56,7 @@ func (n *Node) RetireBlocks(ctx context.Context) error {
 	}
 	var blocks, back []state.NamedBlock
 	var unlisted []string
-	var clean, isolates, mark bool
+	var clean, isolates, mark, compared bool
 	err = n.Ledger.view(func(tx *ledgerTx) error {
 		_, acked, err := tx.Gens()
 		if err != nil || acked == 0 {
@@ -91,10 +92,12 @@ func (n *Node) RetireBlocks(ctx context.Context) error {
 			mark = mark || isolates && unmarked(b)
 		}
 		mark = mark || isolates && len(notStored(eo, all)) > 0
+		compared = err == nil
 		return err
 	})
-	if err == nil {
-		n.unlisted.Store(&unlisted)
+	// Blocks noted since the read stay noted.
+	if compared && !n.withheld.CompareAndSwap(noted, &unlisted) {
+		n.withhold(unlisted...)
 	}
 	for _, name := range unlisted {
 		n.kubeEvents.Send(ctx, corev1.EventTypeWarning, "BlockNotInRecord", name, fmt.Sprintf(
@@ -110,6 +113,25 @@ func (n *Node) RetireBlocks(ctx context.Context) error {
 		err = errors.Join(err, n.quarantine(ctx, b.Name, b.State, isolated[9]))
 	}
 	return err
+}
+
+// withhold has blocks, which the record does not list, published Frozen
+// until a RetireBlocks that reads the record later finds them listed. It
+// stores a new list even if the last one has them, so that a RetireBlocks
+// that read the record before does not drop them.
+func (n *Node) withhold(blocks ...string) {
+	for len(blocks) > 0 {
+		last := n.withheld.Load()
+		all := slices.Clone(blocks)
+		if last != nil {
+			all = append(all, *last...)
+		}
+		slices.Sort(all)
+		all = slices.Compact(all)
+		if n.withheld.CompareAndSwap(last, &all) {
+			return
+		}
+	}
 }
 
 // untrusted reports whether d has a row that isolates, also as the row the
