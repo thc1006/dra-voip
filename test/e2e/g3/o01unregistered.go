@@ -19,6 +19,7 @@ package g3
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -51,19 +52,28 @@ func sliceState(e sliceEvent, block string) string {
 	return "Available"
 }
 
+// statesIn joins the states that the ResourceSlices give a block, from those
+// by the slice's name. It is "" if none has the block.
+func statesIn(slice map[string]string) string {
+	states := slices.Compact(slices.Sorted(maps.Values(slice)))
+	return strings.Join(slices.DeleteFunc(states, func(s string) bool { return s == "" }), " and ")
+}
+
 // StaysCooling judges o01-cooling: block was Cooling when its RelayEpoch was
-// gone, and was still so when its retirement began, heldCooling or more later.
+// gone, and was published so until its retirement began, heldCooling or more
+// later.
 func StaysCooling(block string, events []sliceEvent, gone, retire time.Time, whole bool, err error) g1.Observation {
 	var fails, voids []string
 	before := ""
+	slice := map[string]string{}
 	for _, e := range events {
-		s, at := sliceState(e, block), seconds(e.At)
+		slice[e.Event.Object.Name] = sliceState(e, block)
+		s, at := statesIn(slice), seconds(e.At)
 		switch {
-		case s == "":
 		case !at.After(gone):
 			before = s
 		case !gone.IsZero() && (retire.IsZero() || at.Before(retire)) && s != "Cooling":
-			fails = append(fails, fmt.Sprintf("block %s was %s at %s, without its RelayEpoch since %s", block, s, at, gone))
+			fails = append(fails, fmt.Sprintf("block %s was %q at %s, without its RelayEpoch since %s", block, s, at, gone))
 		}
 	}
 	if err != nil {
