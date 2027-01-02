@@ -342,14 +342,14 @@ With `witness.source` kamailio, dra-voip-node starts no relay without a witness:
 executor refuses to write one, new relays wait in Prepare. The calls of the relays that run
 go on.
 
-If the message of one of the last three Events says `auth_ready 0 is not confirmed`,
-Kamailio may still admit new calls.
+If the message of any of these Events says `auth_ready 0 is not confirmed`, Kamailio may
+still admit new calls.
 
 | Reason | When the executor creates it | What to do |
 |---|---|---|
 | `SetShared` | Two blocks have the same `kamailioSetID`, so it writes no witness. | Compare the blocks that the Event names with the plan. This cannot be undone: a record cannot be deleted, and its blocks keep their sets, also when retired. Write records only with `dra-voip-plan`, which gives each block a set of its own. |
 | `SetMembers` | Kamailio has a set with more than one member, so it writes no witness. | The executor removes each member that the set's SetAuthority does not name. If relays still wait, look for `witness not written` in the executor's log: the Event is not repeated for a record while the cause stays. |
-| `TooManyDialogs` | Kamailio has more than 12000 dialogs, or too many for one answer, so it writes no witness. | Witnesses come again once enough calls have ended. Send fewer calls through this Kamailio. |
+| `TooManyDialogs` | Kamailio has more than 12000 dialogs, or too many for one answer, so it writes no witness. After a restart of Kamailio the Event can also say that the executor has not read the relays of the calls that Kamailio restored. | Witnesses come again once enough calls have ended. Send fewer calls through this Kamailio. |
 | `EvidenceCounters` | A counter with which Kamailio keeps the ends of calls cannot be right, so it writes no witness. | This is a bug. Report it with the Event's message and the logs of Kamailio and the executor. |
 | `EvidenceBound` | More relays of a set, or more calls, still lack evidence of their end than there should be. Witnesses are still written. | Report it as for `EvidenceCounters`. |
 | `EvidenceClock` | The executor read evidence for a block, and Kamailio had last written the time it is measured against more than 10 seconds before. Until Kamailio writes it again, a block whose calls ended shortly before that cannot leave Cleaning, and one that is there for more than 120 seconds is quarantined. Witnesses are still written. | Look for a stuck timer process or errors in Kamailio's log. |
