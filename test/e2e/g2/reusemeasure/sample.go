@@ -95,7 +95,7 @@ type swap struct {
 }
 
 // swap returns the swap of t's block in samples, the last of which must be
-// the first with Next as a candidate.
+// the first with Next as a candidate. Calls on the block are an error.
 func (t target) swap(samples []sample) (swap, error) {
 	if len(samples) < 2 {
 		return swap{}, errors.New("fewer than two samples")
@@ -112,6 +112,9 @@ func (t target) swap(samples []sample) (swap, error) {
 	if !ok || !samples[last].candidate(next) {
 		return swap{}, errors.New("no next relay became a candidate")
 	}
+	if next.Spec.ClaimUID == old.Spec.ClaimUID {
+		return swap{}, fmt.Errorf("claim %s holds the block again", old.Spec.ClaimUID)
+	}
 	prev := samples[0].Start
 	for i, s := range samples {
 		if s.Start.BootID != prev.BootID || s.End.BootID != prev.BootID {
@@ -121,6 +124,11 @@ func (t target) swap(samples []sample) (swap, error) {
 			return swap{}, fmt.Errorf("sample %d is out of order", i+1)
 		}
 		prev = s.End
+		for _, e := range t.epochs(s) {
+			if len(e.Status.Node.OpenCallIDs) > 0 || e.Status.Kamailio.Dialogs > 0 {
+				return swap{}, fmt.Errorf("sample %d has calls of claim %s", i+1, e.Spec.ClaimUID)
+			}
+		}
 		if e, came, err := t.successor(samples[0], s); err != nil || came && e.Spec.Epoch != next.Spec.Epoch {
 			return swap{}, fmt.Errorf("sample %d has another relay on the block", i+1)
 		}
