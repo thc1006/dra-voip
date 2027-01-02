@@ -132,6 +132,9 @@ func Evaluate(l Local, e External) Decision {
 		return Decision{Row: 2}
 	case o.MachineUUID != l.MachineUUID:
 		return Decision{Row: 3}
+	case !l.HasRecord && len(e.Owners) > 1 && e.WriterIncarnation < o.Incarnation && o.Incarnation < l.Incarnation:
+		// An initialization after a later transfer is unfinished here.
+		return Decision{Row: 2}
 	case e.UnackedConflicts > 0:
 		return under4(l, e)
 	}

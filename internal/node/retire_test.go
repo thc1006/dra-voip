@@ -35,6 +35,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/ids"
@@ -935,15 +936,7 @@ func TestTransferAfterRestoreToArchived(t *testing.T) {
 	for _, next := range []int64{2, 3} {
 		for _, start := range []bool{false, true} {
 			tn := newServedNode(t)
-			run := func() error {
-				if !start {
-					return tn.reconcileRound(t.Context())
-				}
-				cfg, owners := tn.Reconcile.Config, tn.record().Spec.Owners
-				cfg.Incarnation = owners[len(owners)-1].Incarnation
-				tn.Reconcile = reconcile.New(cfg)
-				return tn.reconcileStart(t.Context(), tn.record())
-			}
+			run := func() error { return tn.startOrRound(t, start) }
 			old := tn.record()
 			old.Spec.Owners[0].RetiredClaimUIDs = []string{testUID}
 			tn.transferHere()
@@ -958,10 +951,7 @@ func TestTransferAfterRestoreToArchived(t *testing.T) {
 			if err := tn.unused(t.Context(), testUID); err == nil {
 				t.Errorf("next %d, start %t: the retired claim counts as unused", next, start)
 			}
-			eo := tn.record()
-			eo.Spec.Owners = append(eo.Spec.Owners, v1alpha1.Owner{MachineUUID: testMachine, NodeName: tn.NodeName, Incarnation: next})
-			eo.Spec.ConflictAck = int64(len(eo.Status.Conflicts))
-			tn.restore(eo)
+			tn.transferTo(next)
 			// The first one may only settle the initialization left open.
 			err := run()
 			if errors.Is(err, reconcile.ErrRetry) {
@@ -969,6 +959,86 @@ func TestTransferAfterRestoreToArchived(t *testing.T) {
 			}
 			if w := tn.record().Status.WriterIncarnation; err != nil || w != next {
 				t.Errorf("next %d, start %t: %v, written by incarnation %d", next, start, err, w)
+			}
+		}
+	}
+}
+
+// transferTo transfers the record to this machine as incarnation inc, and
+// acknowledges its conflicts.
+func (tn *testNode) transferTo(inc int64) {
+	eo := tn.record()
+	eo.Spec.Owners = append(eo.Spec.Owners, v1alpha1.Owner{MachineUUID: testMachine, NodeName: tn.NodeName, Incarnation: inc})
+	eo.Spec.ConflictAck = int64(len(eo.Status.Conflicts))
+	tn.restore(eo)
+}
+
+// startOrRound runs a round, or a start as the last owner.
+func (tn *testNode) startOrRound(t *testing.T, start bool) error {
+	if !start {
+		return tn.reconcileRound(t.Context())
+	}
+	cfg, owners := tn.Reconcile.Config, tn.record().Spec.Owners
+	cfg.Incarnation = owners[len(owners)-1].Incarnation
+	tn.Reconcile = reconcile.New(cfg)
+	return tn.reconcileStart(t.Context(), tn.record())
+}
+
+// An owner that did not initialize the record, and is older than the node's
+// own record without an acked generation, is refused in each round or start,
+// with or without unacked conflicts. Later transfers initialize the record.
+func TestTransferAfterRestoreToUninitialized(t *testing.T) {
+	for i := range 8 {
+		archived, start := i&1 != 0, i&2 != 0
+		tn := newServedNode(t)
+		tn.transferTo(2)
+		old := tn.record()
+		if i&4 != 0 {
+			old.Status.Generation = 3
+		}
+		if archived {
+			if err := tn.reconcileRound(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		tn.transferTo(3)
+		tn.api.casErrs = 1
+		if err := tn.startOrRound(t, start); err == nil {
+			t.Fatalf("archived %t, start %t: the transfer's CAS did not fail", archived, start)
+		}
+		tn.restore(old)
+		for pass := range 5 {
+			if pass == 3 {
+				eo := tn.record()
+				eo.Spec.ConflictAck = int64(len(eo.Status.Conflicts))
+				tn.restore(eo)
+			}
+			tn.kube = fake.NewClientset()
+			tn.kubeEvents = publish.NewNodeEvents(tn.kube.CoreV1(), tn.NodeName)
+			err := tn.startOrRound(t, start)
+			if row, ok := errors.AsType[*RowError](err); ok != start || ok && row.Row != 2 || !ok && err != nil {
+				t.Errorf("case %d, pass %d: %v, want row 2 refused at a start", i, pass, err)
+			}
+			want := []string{endpoint.ReenrollReport(testRecord, testMachine, 3)}
+			if got := nodeEvents(t, tn.kube, endpoint.ReenrollReason); !slices.Equal(got, want) {
+				t.Errorf("case %d, pass %d: Events %q, want %q", i, pass, got, want)
+			}
+			eo := tn.record()
+			if c := eo.Status.Conflicts[eo.Spec.ConflictAck:]; eo.Status.WriterIncarnation != 1 || len(c) != 1 || c[0].Reason != "OlderOwner" {
+				t.Errorf("case %d, pass %d: status %+v; want no initialization and one unacked OlderOwner conflict", i, pass, eo.Status)
+			}
+			if g, err := tn.gen(t); err != nil || g.Incarnation != 3 {
+				t.Errorf("case %d, pass %d: record %+v, %v; want incarnation 3", i, pass, g, err)
+			}
+		}
+		for _, next := range []int64{3, 4} {
+			tn.transferTo(next)
+			err := tn.startOrRound(t, start)
+			if errors.Is(err, reconcile.ErrRetry) { // it settled the lost initialization
+				err = tn.startOrRound(t, start)
+			}
+			if w := tn.record().Status.WriterIncarnation; err != nil || w != next || tn.block(t).State != "Quarantined" {
+				t.Errorf("archived %t, start %t: transfer to %d: %v, written by incarnation %d, block %s", archived, start, next, err, w, tn.block(t).State)
 			}
 		}
 	}
