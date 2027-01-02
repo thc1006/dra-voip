@@ -376,6 +376,8 @@ func TestPodSecurityDefaultRefused(t *testing.T) {
 		{"two levels", map[string]string{"1000/cmdline": flag, "1000/stat": startedLater, "1000/root/etc/ac.yaml": inline, "42/cmdline": "kube-apiserver\x00"},
 			"the kube-apiserver processes on this node enforce baseline and privileged by default"},
 		{"changed", map[string]string{"42/cmdline": flag, "42/stat": startedAtBoot, "42/root/etc/ac.yaml": inline}, "ac.yaml changed after kube-apiserver started"},
+		{"relative", map[string]string{"42/cmdline": "kube-apiserver\x00--admission-control-config-file=etc/ac.yaml\x00", "42/stat": startedLater,
+			"42/root/etc/ac.yaml": inline}, `"etc/ac.yaml" is not an absolute path`},
 		{"no start time", map[string]string{"42/cmdline": flag, "42/root/etc/ac.yaml": inline}, "42/stat"},
 	} {
 		fakeProc(t, c.files)
