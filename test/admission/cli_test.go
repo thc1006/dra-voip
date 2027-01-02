@@ -154,7 +154,8 @@ func TestRestrictedAdminPlan(t *testing.T) {
 	if err := os.WriteFile(uuidFile, []byte(uuidA+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	run(0, "enroll", "-realm", "lab", "-ip", "10.77.0.11", "-node", "worker-a", "-machine-uuid-from", "file", "-source", uuidFile)
+	run(0, "enroll", "-realm", "lab", "-ip", "10.77.0.11", "-node", "worker-a", "-machine-uuid-from", "file", "-source", uuidFile,
+		"-statement", "no machine served the address before")
 
 	mustCreate(t, nodeAs(e, "worker-a"), map[string]any{"apiVersion": "v1", "kind": "Event",
 		"metadata":       map[string]any{"name": "worker-a.reenroll", "namespace": "default"},
