@@ -158,14 +158,19 @@ if ! { grep -qx 'POSTGRES=localhost/dra-voip/postgres:17.12-alpine' "$S/images.e
 # Without -rollback and -delayed no RTPengine is built.
 if [[ -e $C/_output/images/rtpengine-26.3.json || -e $S/images-rollback ]] || grep -q ROLLBACK "$S/images.env"; then fail "RTPengine 26.3 in a stage without -rollback: $(cat "$S/images.env")"; fi
 if [[ -e $C/_output/images/rtpengine.json || -e $S/images-delayed ]] || grep -q DELAYED "$S/images.env"; then fail "RTPengine in a stage without -delayed: $(cat "$S/images.env")"; fi
-# The fault build of dra-voip-node, as d11.sh and g3.sh's faults take it.
-grep -qx 'NODE_FAULTS=localhost/dra-voip/dra-voip-node:faults' "$S/images.env" || fail "images.env: $(cat "$S/images.env")"
-[[ $(cat "$S/images/dra-voip-node-faults.oci.tar") == localhost/dra-voip/dra-voip-node:faults ]] ||
-  fail "faults archive of $(cat "$S/images/dra-voip-node-faults.oci.tar")"
-grep -q '^go CGO_ENABLED=0 build -tags dravoip_faults -trimpath -o .* ./cmd/dra-voip-node$' "$T/go.log" || fail "no fault build: $(cat "$T/go.log")"
-[[ $(head -1 "$C/_output/g2stage-faults/Containerfile") == "FROM localhost/dra-voip/dra-voip-node:abc" ]] ||
-  fail "the faults image is not on NODE: $(cat "$C/_output/g2stage-faults/Containerfile")"
-grep -q 'podman build .*-t localhost/dra-voip/dra-voip-node:faults' "$T/podman.log" || fail "no faults image: $(cat "$T/podman.log")"
+# The fault builds of dra-voip-node, as d11.sh and g3.sh's faults take it,
+# and of the executor.
+for n in dra-voip-node voip-kamailio-executor; do
+  v=NODE_FAULTS
+  [[ $n == dra-voip-node ]] || v=EXECUTOR_FAULTS
+  grep -qx "$v=localhost/dra-voip/$n:faults" "$S/images.env" || fail "images.env: $(cat "$S/images.env")"
+  [[ $(cat "$S/images/$n-faults.oci.tar") == "localhost/dra-voip/$n:faults" && -s $S/$n-faults.buildinfo ]] ||
+    fail "faults archive of $(cat "$S/images/$n-faults.oci.tar")"
+  grep -q "^go CGO_ENABLED=0 build -tags dravoip_faults -trimpath -o .* ./cmd/$n\$" "$T/go.log" || fail "no fault build of $n: $(cat "$T/go.log")"
+  [[ $(cat "$C/_output/g2stage-faults/$n/Containerfile") == "FROM localhost/dra-voip/$n:abc"$'\n'"COPY $n /usr/local/bin/$n" ]] ||
+    fail "the faults image of $n: $(cat "$C/_output/g2stage-faults/$n/Containerfile")"
+  grep -q "podman build .*-t localhost/dra-voip/$n:faults" "$T/podman.log" || fail "no faults image of $n: $(cat "$T/podman.log")"
+done
 # The relay's fault build, as gatefault-image.sh makes it for the gate
 # fault cases on kind, with its binary and sbom.txt for their judge.
 relayf=localhost/dra-voip/voip-relay-faults:$(git -C "$C" rev-parse HEAD | cut -c1-12)

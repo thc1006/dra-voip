@@ -23,10 +23,11 @@
 # STAGE, which must not exist, gets images/*.oci.tar of dra-voip-node,
 # its dravoip_faults build, voip-controller, voip-relay, its
 # dravoip_faults build from test/e2e/g2/gatefault-image.sh,
-# voip-kamailio-executor and the chart's PostgreSQL under the names
-# images.env lists, each Go image's build record, the fault build's
-# buildinfo, the relay fault build's voip-relay and sbom.txt in
-# relay-faults/, SIPp's image and its record in sipp/, which only the load
+# voip-kamailio-executor, its dravoip_faults build and the chart's
+# PostgreSQL under the names images.env lists, each Go image's build
+# record, the buildinfo of the node's and the executor's fault build, the
+# relay fault build's voip-relay and sbom.txt in relay-faults/,
+# SIPp's image and its record in sipp/, which only the load
 # case takes to its UA VMs, chart/, g2path.sh, lib.sh, previous-logs.sh,
 # relayident.sh, d11.sh, gatefault-hold.sh, m04lab.sh, SIPp's two scenarios
 # for M04's load in load/, commit, and bin/
@@ -100,19 +101,22 @@ pg=$(sed -n 's/^  postgres: //p' deployments/helm/dra-voip/values.yaml)
 pgl=localhost/dra-voip/postgres:17.12-alpine
 podman image exists "$pg" || podman pull -q "$pg" >/dev/null
 podman tag "$pg" "$pgl"
-F=_output/g2stage-faults faults=localhost/dra-voip/dra-voip-node:faults
-mkdir -p "$F"
-CGO_ENABLED=0 go build -tags dravoip_faults -trimpath -o "$F/dra-voip-node" ./cmd/dra-voip-node
-go version -m "$F/dra-voip-node" >"$S/dra-voip-node-faults.buildinfo"
-printf 'FROM %s\nCOPY dra-voip-node /usr/local/bin/dra-voip-node\n' "$(img dra-voip-node)" >"$F/Containerfile"
-podman build -q -t "$faults" "$F" >/dev/null
-podman save --format oci-archive -o "$S/images/dra-voip-node-faults.oci.tar" "$faults"
+for n in dra-voip-node voip-kamailio-executor; do
+  F=_output/g2stage-faults/$n
+  mkdir -p "$F"
+  CGO_ENABLED=0 go build -tags dravoip_faults -trimpath -o "$F/$n" "./cmd/$n"
+  go version -m "$F/$n" >"$S/$n-faults.buildinfo"
+  printf 'FROM %s\nCOPY %s /usr/local/bin/%s\n' "$(img "$n")" "$n" "$n" >"$F/Containerfile"
+  podman build -q -t "localhost/dra-voip/$n:faults" "$F" >/dev/null
+  podman save --format oci-archive -o "$S/images/$n-faults.oci.tar" "localhost/dra-voip/$n:faults"
+done
 relayf=$(test/e2e/g2/gatefault-image.sh "$(img voip-relay)" _output/g2stage-relay-faults)
 podman save --format oci-archive -o "$S/images/voip-relay-faults.oci.tar" "$relayf"
 mkdir "$S/relay-faults"
 cp _output/g2stage-relay-faults/voip-relay _output/g2stage-relay-faults/sbom.txt "$S/relay-faults/"
-printf 'NODE=%s\nNODE_FAULTS=%s\nCONTROLLER=%s\nRELAY=%s\nRELAY_FAULTS=%s\nEXECUTOR=%s\nPOSTGRES=%s\n' "$(img dra-voip-node)" "$faults" \
-  "$(img voip-controller)" "$(img voip-relay)" "$relayf" "$(img voip-kamailio-executor)" "$pgl" >"$S/images.env"
+printf 'NODE=%s\nNODE_FAULTS=%s\nCONTROLLER=%s\nRELAY=%s\nRELAY_FAULTS=%s\nEXECUTOR=%s\nEXECUTOR_FAULTS=%s\nPOSTGRES=%s\n' \
+  "$(img dra-voip-node)" localhost/dra-voip/dra-voip-node:faults "$(img voip-controller)" "$(img voip-relay)" "$relayf" \
+  "$(img voip-kamailio-executor)" localhost/dra-voip/voip-kamailio-executor:faults "$pgl" >"$S/images.env"
 for n in "${go[@]}"; do
   podman save --format oci-archive -o "$S/images/$n.oci.tar" "$(img "$n")"
   cp "_output/images/$n.json" "$S/"
