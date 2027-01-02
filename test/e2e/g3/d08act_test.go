@@ -22,8 +22,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 const actEpoch = "b180b7b0fd58b69c054765981ccce51a"
@@ -45,6 +47,12 @@ func connected(epoch string, sec int) string {
 		`"kind":"relay-connected","data":{"claim":"c","epoch":%q}}`+"\n", sec, epoch)
 }
 
+// left is a log line of dra-voip-node: block-1 went from Serving to state at sec.
+func left(state string, sec int) string {
+	return fmt.Sprintf(`dravoip-event {"seq":2,"process":"p","start":1,"bootID":"b","boottime":2,"realtime":%d000000000,`+
+		`"kind":"block-state","data":{"block":"block-1","from":"Serving","to":%q}}`+"\n", sec, state)
+}
+
 // actRun writes a good run of variant, whose act was at 1020 s.
 func actRun(t *testing.T, variant string) string {
 	t.Helper()
@@ -54,10 +62,11 @@ func actRun(t *testing.T, variant string) string {
 	dir := writeD08(t, r, "")
 	slices := `{"kind":"List","items":[{"spec":{"devices":[{"name":"block-1","taints":[{"key":"dra.voip/state","value":"Starting"}]}]}}]}`
 	files := map[string]string{"variant": variant + "\n", "relay-protocol": "2\n", "node-after.log": "started\n" + connected(actEpoch, 1031),
+		endLog:             "started\n" + connected(actEpoch, 1031) + left("Draining", 1070),
 		"node-before.json": nodePods("u1", "node:old", 0, 0), "node-after.json": nodePods("u2", "node:old", 0, 0)}
 	for _, when := range []string{"before", "after"} {
 		files["resourceslices-"+when+".json"] = slices
-		files["relayepochs-"+when+".json"] = `{"kind":"List","items":[{"metadata":{"name":"re-1"},"spec":{"epoch":"` + actEpoch + `"}}]}`
+		files["relayepochs-"+when+".json"] = `{"kind":"List","items":[{"metadata":{"name":"re-1"},"spec":{"epoch":"` + actEpoch + `","block":"block-1"}}]}`
 		files["blockquarantines-"+when+".json"] = `{"kind":"List","items":[]}`
 	}
 	switch variant {
@@ -73,6 +82,9 @@ func actRun(t *testing.T, variant string) string {
 	case "kubelet-restarted", "containerd-restarted":
 		files["node-after.json"] = files["node-before.json"]
 		files["unit-before.txt"], files["unit-after.txt"] = "aa\n", "bb\n"
+	}
+	if err := os.Mkdir(filepath.Join(dir, "record"), 0o755); err != nil {
+		t.Fatal(err)
 	}
 	for name, s := range files {
 		writeFile(t, filepath.Join(dir, name), s)
@@ -134,6 +146,14 @@ func TestD08Act(t *testing.T) {
 		{"no connection", "node-sigkill", map[string]string{"node-after.log": "started\n"}, "d08-relay-answered", "FAIL"},
 		{"another epoch", "node-pod-deleted", map[string]string{"node-after.log": connected(strings.Repeat("0", 32), 1031)}, "d08-relay-answered", "FAIL"},
 		{"before the act", "node-upgraded", map[string]string{"node-after.log": connected(actEpoch, 1019)}, "d08-relay-answered", "FAIL"},
+		{"report not taken", "node-sigkill", map[string]string{endLog: connected(actEpoch, 1031) + left("Quarantined", 1070)}, "d08-relay-answered", "FAIL"},
+		{"report not taken, log cut", "node-sigkill", map[string]string{endLog: connected(actEpoch, 1031) + left("Quarantined", 1070) + "dravoip-ev"}, "d08-relay-answered", "FAIL"},
+		{"report taken, log cut", "node-sigkill", map[string]string{endLog: connected(actEpoch, 1031) + left("Draining", 1070) + "dravoip-ev"}, "d08-relay-answered", "INVALID"},
+		{"another block drained", "node-sigkill", map[string]string{endLog: connected(actEpoch, 1031) + strings.Replace(left("Draining", 1060), "block-1", "block-2", 1) + strings.Replace(left("Quarantined", 1070), `"seq":2`, `"seq":3`, 1)}, "d08-relay-answered", "FAIL"},
+		{"block only began to serve", "node-sigkill", map[string]string{endLog: connected(actEpoch, 1031) + strings.Replace(left("Serving", 1060), `"from":"Serving"`, `"from":"Starting"`, 1)}, "d08-relay-answered", "INVALID"},
+		{"no end of the relay", "node-pod-deleted", map[string]string{endLog: connected(actEpoch, 1031)}, "d08-relay-answered", "INVALID"},
+		{"drained before the act", "node-pod-deleted", map[string]string{endLog: connected(actEpoch, 1031) + left("Draining", 1019)}, "d08-relay-answered", "INVALID"},
+		{"no epoch before", "node-sigkill", map[string]string{"relayepochs-before.json": `{"kind":"List","items":[]}`, "relayepochs-after.json": `{"kind":"List","items":[]}`}, "d08-relay-answered", "INVALID"},
 		{"protocol 1", "node-sigkill", map[string]string{"relay-protocol": "1\n", "node-after.log": "started\n"}, "", "PASS"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -156,6 +176,17 @@ func TestD08Act(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// relay-c runs on to the run's end, so only its connection counts.
+func TestRelayAnsweredRelayC(t *testing.T) {
+	a := readAct(actRun(t, "node-sigkill"), nil, g1.Unread{})
+	a.End = nil
+	for relay, want := range map[string]runjson.JudgmentResult{"": "void", "relay-c": "holds"} {
+		if o := RelayAnswered(*a, relay, actEpoch, time.Unix(1020, 0)); o.Result != want {
+			t.Errorf("relay %q: %+v, want %s", relay, o, want)
+		}
 	}
 }
 
@@ -194,11 +225,11 @@ func TestD08ActUnread(t *testing.T) {
 		case "kubelet-restarted", "containerd-restarted":
 			files = append(files, "unit-before.txt", "unit-after.txt")
 		case "node-upgraded":
-			files = append(files, "node-image", "helm-rc.txt", "node-after.log", "relay-protocol")
+			files = append(files, "node-image", "helm-rc.txt", "node-after.log", endLog, "relay-protocol")
 		case "node-rolled-back":
-			files = append(files, "node-image", "helm-rc.txt", "node-after.log", "relay-protocol", "node-step-1.json", "node-step-2.json")
+			files = append(files, "node-image", "helm-rc.txt", "node-after.log", endLog, "relay-protocol", "node-step-1.json", "node-step-2.json")
 		default:
-			files = append(files, "node-after.log", "relay-protocol")
+			files = append(files, "node-after.log", endLog, "relay-protocol")
 		}
 		for _, name := range files {
 			file := filepath.Join(dir, name)
@@ -212,7 +243,7 @@ func TestD08ActUnread(t *testing.T) {
 				"cut":     func() { writeFile(t, file, string(whole[:len(whole)/2])) },
 			} {
 				// Half a word of these is another word, not a cut file.
-				if how == "cut" && !strings.HasSuffix(name, ".json") && name != "node-after.log" {
+				if how == "cut" && !strings.HasSuffix(name, ".json") && !strings.HasSuffix(name, ".log") {
 					continue
 				}
 				cut()
