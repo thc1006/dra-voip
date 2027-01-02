@@ -114,6 +114,11 @@ class Timeline(unittest.TestCase):
                 self.put("new.csv", "\n".join(["CurrentTime;TotalCallCreated;SuccessfulCall(C)", *rows, ""]))
                 self.assertEqual(self.analyze()["errors"], [f"new.csv: {want}"])
 
+    def test_empty_error_log(self):
+        self.put("uac-new.err", "")
+        out = self.analyze()
+        self.assertEqual((out["refused_before_start"], out["gaps"]), (0, ["uac-new.err is empty"]))
+
     def test_node(self):
         self.assertEqual(self.analyze()["nodes"], {"cp": {
             "rules": {"gone_ns": [-34 * S] * 2, "read_before": {"read_ns": [11 * S] * 2, "state": "gone"}, "back_ns": [12 * S] * 2},
