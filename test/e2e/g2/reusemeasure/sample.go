@@ -88,10 +88,11 @@ func (t target) successor(first, s sample) (v1alpha1.RelayEpoch, bool, error) {
 }
 
 // swap is what the samples of a run show: relay Old gave its block to
-// Next, which became a candidate after From and by To.
+// Next, which became a candidate after From and by To. Begin is the start
+// of the first sample.
 type swap struct {
-	Old, Next v1alpha1.RelayEpoch
-	From, To  stamp
+	Old, Next       v1alpha1.RelayEpoch
+	Begin, From, To stamp
 }
 
 // swap returns the swap of t's block in samples, the last of which must be
@@ -136,5 +137,5 @@ func (t target) swap(samples []sample) (swap, error) {
 			return swap{}, fmt.Errorf("sample %d of %d already has the next relay as a candidate", i+1, len(samples))
 		}
 	}
-	return swap{old, next, samples[last-1].Start, samples[last].End}, nil
+	return swap{old, next, samples[0].Start, samples[last-1].Start, samples[last].End}, nil
 }
