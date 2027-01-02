@@ -153,11 +153,19 @@ media() (
   media_flags "$1" 2>/dev/null
 )
 export RELAY_PID=
+# On a kernel without CONFIG_PROC_CHILDREN media_flags fails, and the
+# checks below have pgrep give what the files of all threads would hold.
+if [[ ! -e /proc/thread-self/children ]]; then
+  if media bare; then fail "media_flags succeeded without children files"; fi
+  cat() { if [[ $* == "/proc/$RELAY_PID/task/*/children" ]]; then pgrep -P "$RELAY_PID"; else command cat "$@"; fi; }
+  export -f cat
+fi
 media upgrade || fail "media_flags: exit $?"
 [[ $(cat "$T/out/media-upgrade/argv.txt") =~ ^"ns/relay-1 u1 sha256:e1 "[^$'\n']*"rtpengine --foreground --endpoint-learning=delayed "?$ ]] ||
   fail "media_flags wrote argv.txt: $(cat "$T/out/media-upgrade/argv.txt")"
 [[ $(cat "$T/out/media-upgrade/offer-flags.txt") == $'u9 0 c9 -\nvalue: replace-origin strict-source' ]] || fail "offer-flags.txt: $(cat "$T/out/media-upgrade/offer-flags.txt")"
 for f in relay kamailio; do if FAKE_MEDIA=$f media "$f"; then fail "media_flags succeeded without what $f gives"; fi; done
+unset -f cat
 pkill -P "$relay" -x rtpengine
 wait "$relay" || true
 
