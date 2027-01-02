@@ -54,6 +54,13 @@ wait_for() {
   done
 }
 
+# stage_matches fails unless the stage has the files that g2stage.sh's
+# SHA256SUMS lists, unchanged, and no other.
+stage_matches() (
+  cd "$stage" && sha256sum --quiet -c SHA256SUMS &&
+    ! find . ! -type d ! -path ./SHA256SUMS -printf '%P\n' | grep -vxFf <(cut -c67- SHA256SUMS)
+)
+
 # images imports the archives, and those of the stage's directory
 # more_images when it is set, into the containerd of the VM at $1 and
 # names each by its digest too, as the chart takes images.
