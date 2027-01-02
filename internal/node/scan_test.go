@@ -30,6 +30,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -239,9 +240,9 @@ func TestSocketOwnersEndedMidWalk(t *testing.T) {
 	}
 }
 
-// Two rounds of the periodic scan with testBlock in a state and the
-// sockets of the case on its ports: the relay's own, as RTPengine's on
-// media and relayBackend, stay; any other moves the block to Quarantined.
+// Two periodic rounds, and a scan between them, with testBlock in a state
+// and the sockets of the case on its ports: the relay's own, as RTPengine's
+// on media and relayBackend, stay; any other moves the block to Quarantined.
 func TestScanSockets(t *testing.T) {
 	for _, unread := range []bool{false, true} {
 		scanSockets(t, unread)
@@ -311,7 +312,17 @@ func scanSockets(t *testing.T, unread bool) {
 			d.Sockets = append(d.Sockets, s)
 			tn.dumps[s.Proto] = d
 		}
+		now := int64(1)
+		tn.Monotonic = func() int64 { return now }
 		for round, want := range c.want {
+			if round == 1 {
+				// A scan sooner than a round after the first judges nothing more.
+				now += int64(3900 * time.Millisecond)
+				if err := tn.ScanSockets(context.Background()); err != nil && !unread || tn.block(t).State != c.want[0] {
+					t.Errorf("%s, unread %t, early scan: %v, block %s, want %s", c.name, unread, err, tn.block(t).State, c.want[0])
+				}
+				now = 1 + int64(5*time.Second)
+			}
 			err := tn.ScanSockets(context.Background())
 			// Only the walk fails, and in round 1 it walks.
 			ok := err == nil || unread && strings.Contains(err.Error(), "/1/fd: not a directory")
@@ -364,7 +375,7 @@ func TestScanProcsUnlisted(t *testing.T) {
 
 // A relay of this boot watched again after a restart has its PID namespace
 // back, so the scan judges the sockets of its block: one that no process
-// holds in two scans moves the block to Quarantined.
+// holds for unownedTime moves the block to Quarantined.
 func TestScanAfterRewatch(t *testing.T) {
 	tn := newTestNode(t)
 	// Not this process: a quarantine kills the relay.
@@ -384,10 +395,13 @@ func TestScanAfterRewatch(t *testing.T) {
 	}
 	nobody := sockdiag.Socket{Proto: sockdiag.UDP, Local: netip.MustParseAddrPort("10.77.0.11:20000"), Inode: 1 << 60}
 	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: {Complete: true, Sockets: []sockdiag.Socket{nobody}}}
+	now := int64(1)
+	tn.Monotonic = func() int64 { return now }
 	for round, want := range []string{"Starting", "Quarantined"} {
 		if err := tn.ScanSockets(t.Context()); err != nil || tn.block(t).State != want {
 			t.Errorf("round %d: %v, block %s, want %s", round+1, err, tn.block(t).State, want)
 		}
+		now += int64(5 * time.Second)
 	}
 }
 

@@ -26,10 +26,12 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"time"
 
 	"golang.org/x/sys/unix"
 
 	"github.com/thc1006/dra-voip/internal/proc"
+	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
@@ -39,13 +41,16 @@ import (
 // those in Cleaning.
 var scanned = []string{"Prepared", "Starting", "Serving", "Draining", "Cooling"}
 
+// unownedTime is a period less a second, as a late tick makes the next gap shorter.
+const unownedTime = reconcile.Period - time.Second
+
 // ScanSockets is the periodic scan of design L770 to L775. It moves to
 // Quarantined each checked block that a foreign socket holds a port of.
 // A live socket there is foreign unless, in Prepared, it is alone on
 // gateIngress and its holder passes the caller check for the Pod that
 // holds the block or, from Starting to Draining, its holders run in the
 // relay's PID namespace, as RTPengine does. A socket without a holder in
-// two rounds in a row is foreign too.
+// each scan for unownedTime is foreign too.
 func (n *Node) ScanSockets(ctx context.Context) error {
 	var blocks []state.NamedBlock
 	var defs []endpoint.Block
@@ -68,7 +73,7 @@ func (n *Node) ScanSockets(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	unowned := map[uint64]bool{}
+	unowned := map[uint64]int64{}
 	var errs []error
 	for i, b := range blocks {
 		foreign, err := n.foreign(b, defs[i], udp, tcp, unowned)
@@ -85,7 +90,7 @@ func (n *Node) ScanSockets(ctx context.Context) error {
 
 // foreign reports whether a foreign socket holds a port of block b, and
 // adds the sockets without a holder to unowned.
-func (n *Node) foreign(b state.NamedBlock, def endpoint.Block, udp, tcp sockdiag.Dump, unowned map[uint64]bool) (bool, error) {
+func (n *Node) foreign(b state.NamedBlock, def endpoint.Block, udp, tcp sockdiag.Dump, unowned map[uint64]int64) (bool, error) {
 	media, ok1 := sockdiag.Occupied(udp, def.LocalIP, sockdiag.UDP, def.MediaFirst, def.MediaLast).Periodic()
 	gate, ok2 := sockdiag.Occupied(udp, def.GateIngress.BindIP, sockdiag.UDP, def.GateIngress.Port, def.GateIngress.Port).Periodic()
 	backend, ok3 := sockdiag.Occupied(tcp, def.RelayBackend.BindIP, sockdiag.TCP, def.RelayBackend.Port, def.RelayBackend.Port).Periodic()
@@ -133,12 +138,21 @@ func (n *Node) foreign(b state.NamedBlock, def endpoint.Block, udp, tcp sockdiag
 			}
 			known, ok = known+1, ok && allow
 		}
-		switch {
-		case !ok, known == 0 && n.unowned[s.Inode]:
+		if !ok {
 			return true, walkErr
-		case known == 0:
-			unowned[s.Inode] = true
 		}
+		if known > 0 {
+			continue
+		}
+		now := n.Monotonic()
+		since, seen := n.unowned[s.Inode]
+		if !seen {
+			since = now
+		}
+		if time.Duration(now-since) >= unownedTime {
+			return true, walkErr
+		}
+		unowned[s.Inode] = since
 	}
 	return false, walkErr
 }

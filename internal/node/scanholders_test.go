@@ -23,6 +23,7 @@ import (
 	"net"
 	"os/exec"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -81,10 +82,13 @@ func TestScanEverySocket(t *testing.T) {
 	d := gateDump("10.77.0.11:20000", own)
 	d.Sockets = append(d.Sockets, gateDump("10.77.0.11:20001", 1<<60).Sockets...)
 	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: d}
+	now := int64(1)
+	tn.Monotonic = func() int64 { return now }
 	for round, want := range []string{"Starting", "Quarantined"} {
 		if err := tn.ScanSockets(t.Context()); err != nil || tn.block(t).State != want {
 			t.Errorf("round %d: %v, block %s, want %s", round+1, err, tn.block(t).State, want)
 		}
+		now += int64(5 * time.Second)
 	}
 }
 

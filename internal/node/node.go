@@ -106,7 +106,7 @@ type Node struct {
 	left    map[ids.EpochID]state.Epoch   // watched epochs of the record's archives; the round's own
 	gone    map[string]podGone            // by claim UID; the periodic round's own
 	listed  int64                         // CLOCK_BOOTTIME of the last list of claims, 0 for none
-	unowned map[uint64]bool               // sockets the last scan found no holder of; the round's own
+	unowned map[uint64]int64              // sockets without a holder in the last scan, and CLOCK_MONOTONIC of the first; the round's own
 	sockets map[string]string             // by block, the last scan's sockets as recorded; the round's own
 	swept   map[string]string             // by block, the holder CollectEpochs ran for; the round's own
 	old     map[ids.EventID]bool          // old events reported; the round's own
