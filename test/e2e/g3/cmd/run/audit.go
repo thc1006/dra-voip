@@ -56,7 +56,7 @@ func auditSeries(args []string, stdout, stderr io.Writer) int {
 	var ids []string
 	verdicts := map[string][]runjson.VerdictValue{}
 	for n, evidence := range fs.Args()[1:] {
-		sums, err := auditAttempt(c, *series, n+1, filepath.Join(evidence, c.ID))
+		sums, err := auditAttempt(c, *series, n+1, "formal", filepath.Join(evidence, c.ID))
 		if err != nil {
 			_, _ = fmt.Fprintf(stderr, "%s series %d attempt %d: %v\n", c.ID, *series, n+1, err)
 			return 1
@@ -68,7 +68,7 @@ func auditSeries(args []string, stdout, stderr io.Writer) int {
 			verdicts[s.CaseID] = append(verdicts[s.CaseID], s.Verdict)
 		}
 	}
-	if err := oneCommit(c, fs.Args()[1:]); err != nil {
+	if err := oneCommit(c, "", fs.Args()[1:]); err != nil {
 		_, _ = fmt.Fprintf(stderr, "%s series %d: %v\n", c.ID, *series, err)
 		return 1
 	}
@@ -79,6 +79,51 @@ func auditSeries(args []string, stdout, stderr io.Writer) int {
 			code = 1
 		}
 		_, _ = fmt.Fprintf(stdout, "%s series %d: %s %q\n", id, *series, v, verdicts[id])
+	}
+	return code
+}
+
+// coreCases are the cases in docs/lab.md's table of core cases to name.
+var coreCases = []string{"K05", "K06", "F06", "M18", "NG02", "NG03", "NG07", "NG08", "D03", "D12", "D14", "F02", "F03", "X03",
+	"M05", "M10", "M11", "M12", "M13", "M14", "M16", "M17", "NG05", "NG11", "NG13", "D08", "D13"}
+
+// auditCheck prints the verdicts of a check on the lab that ran all
+// variants of a case, or of one of each core case, from its evidence
+// directory: as auditSeries, but for one attempt at the commit given.
+func auditCheck(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("audit-check", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	commit := fs.String("commit", "", "the full SHA of the commit that the runs have to be of")
+	series := fs.Int("series", 1, "the series of the check")
+	attempt := fs.Int("attempt", 1, "the attempt of the check")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	ids := []string{fs.Arg(0)}
+	if fs.Arg(0) == "core" {
+		ids = coreCases
+	}
+	i := slices.IndexFunc(cases, func(c g3.Case) bool { return c.ID == ids[0] && c.LabDriver != "" })
+	if i < 0 || fs.NArg() != 2 || *commit == "" {
+		_, _ = fmt.Fprintln(stderr, "usage: run audit-check -commit=SHA [-series=S -attempt=N] CASE|core EVIDENCE")
+		return 2
+	}
+	code := 0
+	for _, id := range ids {
+		c := cases[slices.IndexFunc(cases, func(c g3.Case) bool { return c.ID == id })].OnLab()
+		sums, err := auditAttempt(c, *series, *attempt, "check", filepath.Join(fs.Arg(1), id))
+		if err == nil {
+			err = oneCommit(c, runjson.Commit(*commit), fs.Args()[1:])
+		}
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "%s: %v\n", id, err)
+			code = 1
+			continue
+		}
+		for _, s := range sums {
+			_, _ = fmt.Fprintf(stdout, "%s series %d attempt %d: %s %q\n", s.CaseID, s.Series, s.Attempt, s.Verdict, s.Reasons)
+			code = max(code, status(s, nil))
+		}
 	}
 	return code
 }
@@ -103,8 +148,8 @@ func labAtEnd(dir string) error {
 // auditAttempt composes the summaries of attempt n of c in dir again, c's
 // first. Each has to be the one that is there, the files that the runs
 // list have to be as they were, and labAtEnd has to pass.
-func auditAttempt(c g3.Case, series, n int, dir string) ([]g1.Summary, error) {
-	a, err := newAttempt(c, nil, series, n, "formal", "lab")
+func auditAttempt(c g3.Case, series, n int, purpose runjson.Purpose, dir string) ([]g1.Summary, error) {
+	a, err := newAttempt(c, nil, series, n, purpose, "lab")
 	if err != nil {
 		return nil, err
 	}
@@ -220,9 +265,9 @@ func auditSummary(a g1.Attempt, dir string) (g1.Summary, error) {
 	return s, err
 }
 
-// oneCommit fails unless all runs of c in the evidence are of one commit.
-func oneCommit(c g3.Case, evidence []string) error {
-	var commit runjson.Commit
+// oneCommit fails unless all runs of c in the evidence are of commit, or of
+// the first run's when it is empty.
+func oneCommit(c g3.Case, commit runjson.Commit, evidence []string) error {
 	for _, dir := range evidence {
 		for _, v := range c.Variants {
 			var r struct{ Commits runjson.Commits }
@@ -234,7 +279,7 @@ func oneCommit(c g3.Case, evidence []string) error {
 				commit = r.Commits.Test
 			}
 			if commit == "" || r.Commits.Test != commit {
-				return fmt.Errorf("%s is of commit %q, the first run of %q", vdir, r.Commits.Test, commit)
+				return fmt.Errorf("%s is of commit %q, not %q", vdir, r.Commits.Test, commit)
 			}
 		}
 	}

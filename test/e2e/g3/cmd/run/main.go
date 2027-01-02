@@ -26,6 +26,7 @@ limitations under the License.
 //
 //	run -env=lab -stage=STAGE -evidence=EVIDENCE [-lab-state=DIR -dry-run -keep-failed -preflight] [-series=S -attempt=N -seed=SEED -purpose=check|formal] CASE [VARIANT...]
 //	run audit-series [-series=S] CASE EVIDENCE1 EVIDENCE2 EVIDENCE3
+//	run audit-check -commit=SHA [-series=S -attempt=N] CASE|core EVIDENCE
 //
 // A formal attempt runs on the lab only, and all the case's variants.
 // -dry-run with a seed prints the variants in the order the attempt would
@@ -38,7 +39,8 @@ limitations under the License.
 //
 // audit-series reads the three attempts of a formal series on the lab and
 // prints the verdict of the case and of each case in Also. It exits 1
-// unless all of them are PASS.
+// unless all of them are PASS. audit-check does so for one check of all
+// variants, or with core for one of each core case.
 package main
 
 import (
@@ -337,6 +339,9 @@ func main() {
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "audit-series" {
 		return auditSeries(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "audit-check" {
+		return auditCheck(args[1:], stdout, stderr)
 	}
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
