@@ -125,12 +125,18 @@ func auditAttempt(c g3.Case, series, n int, dir string) ([]g1.Summary, error) {
 	attempts, dirs := []g1.Attempt{a}, []string{dir}
 	for _, name := range a.Variants {
 		// A run judged for a case in Also has the files of this one.
-		var r struct{ Files []runjson.File }
+		var r g1.VariantRun
 		vdir := filepath.Join(dir, name)
 		errs = append(errs, g2.ReadJSON(vdir, "run.json", &r))
 		errs = append(errs, g3.ChangedFiles(vdir, r.Files))
 		v := c.Variants[slices.IndexFunc(c.Variants, func(v g3.Variant) bool { return v.Name == name })]
 		for _, x := range v.Also {
+			var other g1.VariantRun
+			xdir := filepath.Join(dir, "also", x, name)
+			errs = append(errs, g2.ReadJSON(xdir, "run.json", &other))
+			if !sameRun(r, other) {
+				errs = append(errs, fmt.Errorf("%s has another run than %s", xdir, vdir))
+			}
 			i := slices.IndexFunc(attempts, func(a g1.Attempt) bool { return a.CaseID == x })
 			if i < 0 {
 				i = len(attempts)
@@ -147,6 +153,13 @@ func auditAttempt(c g3.Case, series, n int, dir string) ([]g1.Summary, error) {
 		sums, errs = append(sums, s), append(errs, err)
 	}
 	return sums, errors.Join(errs...)
+}
+
+// sameRun says whether a and b are one run, judged for two cases: all but
+// the case and its judgment is the same.
+func sameRun(a, b g1.VariantRun) bool {
+	a.CaseID, a.Observations, a.Verdict = b.CaseID, b.Observations, b.Verdict
+	return reflect.DeepEqual(a, b)
 }
 
 // auditSummary composes a's summary again from the runs in dir, each of
