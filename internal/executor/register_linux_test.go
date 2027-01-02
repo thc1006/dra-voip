@@ -531,7 +531,7 @@ func TestMarkWaits(t *testing.T) {
 
 // While the record is lost, the relays that Kamailio has evidence counters of
 // are marked without their SetAuthority. A mark that fails is tried again after
-// the recovery, or after a restart of Kamailio, which marks the other too.
+// the recovery, or after a restart of Kamailio. Each marks the other too.
 func TestMarkLost(t *testing.T) {
 	down := errors.New("etcdserver: request timed out")
 	for name, c := range map[string]struct{ fails, restart bool }{"marked": {}, "fails, recovery": {fails: true}, "fails, restart": {true, true}} {
@@ -562,8 +562,8 @@ func TestMarkLost(t *testing.T) {
 		}
 		e.kube.RelayEpochs = fakeEpochs{api}
 		_ = e.reconcile(t.Context())
-		if a, b := api.epochs[0].Status.Kamailio.Candidate, api.epochs[1].Status.Kamailio.Candidate; !a || b != c.restart {
-			t.Errorf("%s: then the candidate marked %t, the other relay %t; want true, %t", name, a, b, c.restart)
+		if a, b := api.epochs[0].Status.Kamailio.Candidate, api.epochs[1].Status.Kamailio.Candidate; !a || !b {
+			t.Errorf("%s: then the candidate marked %t, the other relay %t; want both", name, a, b)
 		}
 	}
 }
@@ -858,7 +858,7 @@ func TestMarkLostNoList(t *testing.T) {
 
 // A record of another token is lost, but the relays that its sets have or left
 // are marked, also after a recovery or a restart of Kamailio. One that was
-// never a candidate in that record is marked only after a restart.
+// never a candidate in that record is marked only after one of these.
 func TestMarkAnotherToken(t *testing.T) {
 	for name, end := range map[string]func(*Executor, *fakeCtl, *fakeAPI){
 		"lost": func(*Executor, *fakeCtl, *fakeAPI) {},
@@ -897,7 +897,7 @@ func TestMarkAnotherToken(t *testing.T) {
 		end(e, ctl, api)
 		api.epochErr = nil
 		_ = e.reconcile(t.Context())
-		for i, want := range []bool{true, true, true, strings.HasPrefix(name, "restart"), true, true} {
+		for i, want := range []bool{true, true, true, name != "lost", true, true} {
 			if got := api.epochs[i]; got.Status.Kamailio.Candidate != want {
 				t.Errorf("%s: %s marked %t, want %t", name, got.Name, !want, want)
 			}
@@ -926,6 +926,36 @@ func TestMarkLostRestarted(t *testing.T) {
 		if got := re.Status.Kamailio.Candidate; got != want {
 			t.Errorf("%s marked %t, want %t", re.Name, got, want)
 		}
+	}
+}
+
+// A recovery of a lost record takes the relays that drain or have ended and
+// that no SetAuthority names, but none that one names.
+func TestMarkLostRecovered(t *testing.T) {
+	e, _, api := applier(t)
+	named, gone := api.epochs[0], api.epochs[0]
+	api.epochs[0].Status.Kamailio = v1alpha1.RelayKamailioStatus{Registered: true, Token: "tok-1"}
+	named.Name, named.Spec.ClaimUID, named.Spec.SetID = "re-2", "claim-2", 8
+	gone.Name, gone.Spec.ClaimUID, gone.Status.Node.Phase = "re-0", "claim-0", "Draining"
+	api.epochs = append(api.epochs, named, gone)
+	api.sets["set-8"] = &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-8"},
+		Spec: v1alpha1.SetAuthoritySpec{SetID: 8, ClaimUID: "claim-2", Epoch: epoch}, Status: v1alpha1.SetAuthorityStatus{Term: 3}}
+	store(t, e, Record{Lost: true, LostTerm: 3, TermUID: "uid-1"})
+	api.term.Spec.Term, api.term.Spec.Recovery = 4, v1alpha1.Recovery{UID: "uid-1", Term: 3, Nonce: "n-1"}
+	api.listErr = errors.New("etcdserver: request timed out")
+	if err := e.Recover(t.Context()); !errors.Is(err, api.listErr) {
+		t.Errorf("without the list of RelayEpochs: Recover = %v, want %v", err, api.listErr)
+	}
+	api.listErr = nil
+	if err := e.Recover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := e.Load(); err != nil || !slices.Equal(r.Unmarked, []string{"claim-0:" + epoch}) {
+		t.Errorf("record %+v, %v; want claim-0 alone in Unmarked", r, err)
+	}
+	_ = e.reconcile(t.Context())
+	if a, b := api.epochs[0].Status.Kamailio, api.epochs[2].Status.Kamailio; a.Candidate || !b.Candidate {
+		t.Errorf("registered relay marked %t, the one without a SetAuthority %t; want false, true", a.Candidate, b.Candidate)
 	}
 }
 
