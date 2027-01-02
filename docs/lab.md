@@ -845,6 +845,8 @@ d11-stage/bin/path judge -formal m01-1
 The verdict of a formal run comes only from `path judge -formal`, which `g2path.sh` does not run.
 Run it whatever `g2path.sh` exited with, as neither that status nor `verdict.txt` uses the oracle.
 `g2path.sh` makes no formal run on a stage that does not match its `SHA256SUMS`.
+If `m01-1/commit`, the stage's commit, is not the one that g0run was built from, the run cannot be
+PASS: it is FAIL if another judgment fails, and INVALID otherwise.
 Without `m01-1/call/run.json`, as after 75, there is no run to judge. The judge prints M01's
 verdict, writes it to `m01-1/call/run.json` and exits 0 only for PASS. From the same call it writes
 the runs of M02, M15-MVP, M21 and NG01 to `run.json` in `m01-1/m02`, `m01-1/m15`, `m01-1/m21` and

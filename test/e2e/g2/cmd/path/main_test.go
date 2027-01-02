@@ -547,6 +547,7 @@ func recordRun(t *testing.T, digest, log string) (dir, call string) {
 	}
 	const sum = "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881" // of x
 	for name, b := range map[string]string{
+		"commit": string(r.Commits.Test) + "\n",
 		"kamailio-pod-at-call.json": `{"metadata": {"name": "kamailio-1", "uid": "u1"},
 			"spec": {"containers": [{"name": "executor", "image": "localhost/dra-voip/voip-kamailio-executor:1"}]},
 			"status": {"containerStatuses": [{"name": "executor", "containerID": "containerd://c1", "imageID": "` + digest + `"}]}}`,
@@ -1022,6 +1023,8 @@ func TestJudgeSharedRows(t *testing.T) {
 		{"ng.journal", "-", "path-evidence", "INVALID"},
 		{"ng.journal", "", "path-evidence", "INVALID"},
 		{"previous/restarts.txt", "kamailio/kamailio-1 executor restarted 1 times: no log\n", "path-evidence", "INVALID"},
+		{"commit", strings.Repeat("d", 64) + "\n", "path-stage-commit", "INVALID"},
+		{"commit", "-", "path-stage-commit", "INVALID"},
 	} {
 		dir, _ := recordRun(t, "sha256:"+strings.Repeat("7", 64), ready)
 		err := os.WriteFile(filepath.Join(dir, tc.file), []byte(tc.body), 0o644)
