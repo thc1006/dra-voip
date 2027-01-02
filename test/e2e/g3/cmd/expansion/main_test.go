@@ -27,6 +27,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/thc1006/dra-voip/test/e2e/g3"
 )
 
 const podAdded = `2026-12-22T01:00:00.2Z {"type":"ADDED","object":{"metadata":{"name":"relay-3","uid":"p3","resourceVersion":"2"}}}`
@@ -189,6 +191,7 @@ func TestProbes(t *testing.T) {
 	if rc := run([]string{"-call", "call", dir, "relay-3"}, &got, io.Discard); rc != 0 || got.String() != steps+wantGaps {
 		t.Errorf("run(-call) = %d and wrote %s, want 0 and %s%s", rc, got.String(), steps, wantGaps)
 	}
+	checkWritten(t, dir, "dra", media, "-media", media, "-call", "call", "DIR", "relay-3")
 	got.Reset()
 	if rc := run([]string{"-call", "none", dir, "relay-3"}, &got, io.Discard); rc != 1 || got.String() != steps+"}\n" {
 		t.Errorf("run(-call) without the call = %d and wrote %s, want 1 and %s}", rc, got.String(), steps)
@@ -213,5 +216,64 @@ func TestProbes(t *testing.T) {
 	want = steps + `,"probes":[{"name":"1","start":"2026-12-22T01:00:04Z","unread":true}]}` + "\n"
 	if rc := run([]string{"-media", media, dir, "relay-3"}, &got, io.Discard); rc != 1 || got.String() != want {
 		t.Errorf("run(-media) without a UA's exit-status = %d and wrote %s, want 1 and %s", rc, got.String(), want)
+	}
+}
+
+// checkWritten copies dir to a run of arm with media as its added-media, has
+// run write expansion.json from args there, in which DIR is the run's
+// directory, and wants g3.CheckExpansion to find that file right and a changed
+// one wrong. It returns the run's directory.
+func checkWritten(t *testing.T, dir, arm, media string, args ...string) string {
+	t.Helper()
+	out := filepath.Join(t.TempDir(), arm)
+	if err := os.CopyFS(out, os.DirFS(dir)); err != nil {
+		t.Fatal(err)
+	}
+	if media != "" {
+		writeLine(t, filepath.Join(out, "added-media"), media)
+	}
+	args[slices.Index(args, "DIR")] = out
+	var b bytes.Buffer
+	run(args, &b, io.Discard)
+	file, line := filepath.Join(out, "expansion.json"), strings.TrimSuffix(b.String(), "\n")
+	writeLine(t, file, strings.Replace(line, "Z", "1Z", 1))
+	if err := g3.CheckExpansion(out); err == nil {
+		t.Errorf("CheckExpansion finds no fault in a changed time of %s", arm)
+	}
+	writeLine(t, file, line)
+	if err := g3.CheckExpansion(out); err != nil {
+		t.Errorf("CheckExpansion of %s = %v, want nil", line, err)
+	}
+	return out
+}
+
+func writeLine(t *testing.T, file, line string) {
+	t.Helper()
+	if err := os.WriteFile(file, []byte(line+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The steps of each arm are read as its driver had them read, also when the
+// call or a probe could not be.
+func TestCheckExpansion(t *testing.T) {
+	baseline := maps.Clone(watches)
+	delete(baseline, "claims-watch.json")
+	baseline["pods-watch.json"] = strings.Replace(podAdded, `"uid":"p3",`, `"uid":"p3","annotations":{"dra.voip/block":"b3"},`, 1)
+	checkWritten(t, writeWatches(t, baseline), "baseline", "", "-baseline", "-call", "call", "DIR", "relay-3")
+	checkWritten(t, writeWatches(t, kubevoipWatches), "kubevoip-widen", "", "-kubevoip", "2", "-call", "call", "DIR", "relay")
+	checkWritten(t, writeWatches(t, kubevoipWatches), "kubevoip-replicas", "", "-kubevoip", "2", "-call", "call", "DIR", "relay")
+	probes := maps.Clone(watches)
+	probes["probes.tsv"] = "1\t2026-12-22T01:00:04Z"
+	dir := checkWritten(t, writeWatches(t, probes), "dra", "10.77.0.11:1-2", "-media", "10.77.0.11:1-2", "-call", "call", "DIR", "relay-3")
+
+	writeLine(t, filepath.Join(dir, "added-media"), "10.77.0.11")
+	if err := g3.CheckExpansion(dir); err == nil {
+		t.Error("CheckExpansion takes an added-media without ports")
+	}
+	other := writeWatches(t, watches)
+	writeLine(t, filepath.Join(other, "expansion.json"), "{}")
+	if err := g3.CheckExpansion(other); err == nil || !strings.Contains(err.Error(), "no arm") {
+		t.Errorf("CheckExpansion of a directory without an arm's name = %v, want that", err)
 	}
 }
