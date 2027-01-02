@@ -33,9 +33,19 @@ limitations under the License.
 // gap in the node's log. Samples can miss a call: that there was none must
 // come from the lab.
 //
+// compare reads STUDY/plan.json, which plan printed, and the runs in
+// STUDY/NN-A and STUDY/NN-B. It prints each run, and the number of pairs and
+// the medians of A, of B and of B minus A within a pair, for all pairs and
+// for those with and without a restart. It prints no medians, and exits 1,
+// when a run of the plan does not count, as leaving it out could favor a
+// build, or when the second run of a pair did not follow the first: it must
+// begin after it, in the same boot of the node, and end the relay that came
+// in it. It names the directories that are not in the plan.
+//
 // Usage: reusemeasure plan SEED
 //
 //	reusemeasure read DIR
+//	reusemeasure compare STUDY
 package main
 
 import (
@@ -47,7 +57,7 @@ import (
 	"strconv"
 )
 
-var errUsage = errors.New("usage: reusemeasure plan SEED | read DIR")
+var errUsage = errors.New("usage: reusemeasure plan SEED | read DIR | compare STUDY")
 
 func main() {
 	err := run(os.Args[1:], os.Stdout)
@@ -81,6 +91,9 @@ func run(args []string, stdout io.Writer) error {
 			return err
 		}
 		return enc.Encode(r)
+	case "compare":
+		c, err := compare(args[1])
+		return errors.Join(enc.Encode(c), err)
 	}
 	return errUsage
 }
