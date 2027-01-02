@@ -215,6 +215,9 @@ var newSets = func(kubeconfig string) (plan.Sets, error) {
 	if err != nil {
 		return nil, err
 	}
+	// voip-controller's limits: at 5 QPS add-block to a record of 101
+	// blocks takes 39 s.
+	cfg.QPS, cfg.Burst = 50, 100
 	return kube.NewSetAuthorities(cfg)
 }
 
