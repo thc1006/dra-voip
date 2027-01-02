@@ -159,7 +159,8 @@ calls_up() {
 on_r() { grep -F "$1" "$out/gate-live.txt" | grep -q '7:command5:offer'; }
 
 # round_at prints when, in ns, dra-voip-node on R's node ran the round that
-# moved relay-1's block to Draining. Its rounds are 5 s apart.
+# moved relay-1's block to Draining. No block there was in Cleaning or Cooling
+# yet, so that was one of its rounds every 5 s.
 round_at() {
   node_log "$worker" --all-containers | sed -n 's/^dravoip-event //p' |
     jq -se 'map(select(.kind == "block-state" and .data.to == "Draining") | .realtime) | last' ||

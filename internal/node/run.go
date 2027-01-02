@@ -97,7 +97,7 @@ type Config struct {
 // registers with the kubelet, adds the blocks the record gains and
 // publishes the record's blocks each round, every reconcile.Period, until
 // ctx ends; once the record is served, reconcile.Periodic runs the rounds,
-// and one more when a quiet window or Cooling ends.
+// and more while a block is Cleaning and when Cooling ends.
 // n carries the host probes and the directories; Run sets its record. A
 // row of the reconcile table the node does not handle ends Run with a
 // RowError, and a commit whose outcome is unknown with its
@@ -122,6 +122,7 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 		}
 	}
 	n.kubeEvents = publish.NewNodeEvents(cfg.Kube.CoreV1(), n.NodeName)
+	n.cleaning = make(chan struct{}, 1)
 	// It needs no state, so a new release that fails it keeps the old one
 	// running during a rolling update.
 	if err := n.selfCheck(ctx); err != nil {
@@ -505,7 +506,7 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	// What it does for a claim or a Pod writes to state.db.
 	defer stopped()
 	// Periodic ends only when ctx does.
-	_ = n.Reconcile.Periodic(ctx, period, round, func() (time.Duration, bool) { return n.nextWait(boot, mono) })
+	_ = n.Reconcile.Periodic(ctx, period, round, func() (time.Duration, bool) { return n.nextWait(boot, mono) }, n.cleaning)
 	return nil
 }
 

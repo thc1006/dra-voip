@@ -255,9 +255,11 @@ gate port is never given to another block, even after its own block retires
 ([`collision.go`](pkg/endpoint/collision.go)).
 
 dra-voip-node runs a round of its checks every 5 seconds, and one more when the
-quiet window or Cooling of a block ends, at least a second after the last. That
-one makes the same checks as any other: a timer only says when to look, and
-both waits are measured again, on `CLOCK_BOOTTIME`, before the block moves on.
+quiet window or Cooling of a block ends, at least a second after the last. Until
+the quiet window starts, a block in Cleaning gets a round each second, for 120
+seconds at most, to read the answer of Kamailio's executor. Each of these makes
+the same checks as any other: a timer only says when to look, and both waits
+are measured again, on `CLOCK_BOOTTIME`, before the block moves on.
 What Kamailio still asks the node to wait counts on `CLOCK_MONOTONIC`, which
 stands still while the machine is suspended
 ([`periodic.go`](internal/reconcile/periodic.go)).

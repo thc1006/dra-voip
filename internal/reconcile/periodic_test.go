@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -50,7 +51,7 @@ func TestPeriodicRunsEvery5s(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- r.Periodic(ctx, Period, round, noWait) }()
+	go func() { done <- r.Periodic(ctx, Period, round, noWait, nil) }()
 	for deadline := time.Now().Add(10 * time.Second); !clk.HasWaiters(); time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("no ticker")
@@ -108,7 +109,7 @@ func periodic(t *testing.T, r *Reconciler, a *fakeAPI) func(d time.Duration) boo
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		done <- r.Periodic(ctx, Period, func(context.Context) error { rounds <- true; return nil }, noWait)
+		done <- r.Periodic(ctx, Period, func(context.Context) error { rounds <- true; return nil }, noWait, nil)
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -238,11 +239,47 @@ func TestPeriodicWaits(t *testing.T) {
 						return 0, false
 					}
 					return c.left[waits-1], true
-				})
+				}, nil)
 				if !errors.Is(err, context.DeadlineExceeded) || !slices.Equal(rounds, c.rounds) || !slices.Equal(beats, c.beats) {
 					t.Errorf("%v, rounds at %v, heartbeats at %v; want %v and %v", err, rounds, beats, c.rounds, c.beats)
 				}
 			})
 		})
 	}
+}
+
+// A wake asks for the wait again and runs no round of its own. It brings a
+// round on, and the wakes after it do not put that round off.
+func TestPeriodicWake(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, _, _ := withAPI()
+		r.Clock = clock.RealClock{}
+		ctx, cancel := context.WithTimeout(t.Context(), 9*time.Second)
+		defer cancel()
+		start := time.Now()
+		wake := make(chan struct{})
+		var waiting atomic.Bool
+		go func() {
+			time.Sleep(1500 * time.Millisecond)
+			waiting.Store(true)
+			for range 10 {
+				wake <- struct{}{}
+				time.Sleep(400 * time.Millisecond)
+			}
+		}()
+		var rounds []time.Duration
+		_ = r.Periodic(ctx, Period, func(context.Context) error {
+			rounds = append(rounds, time.Since(start))
+			waiting.Store(false)
+			return nil
+		}, func() (time.Duration, bool) {
+			if waiting.Load() {
+				return 0, true
+			}
+			return 4800 * time.Millisecond, true
+		}, wake)
+		if want := []time.Duration{2500 * time.Millisecond, 5 * time.Second}; !slices.Equal(rounds, want) {
+			t.Errorf("rounds at %v, want %v", rounds, want)
+		}
+	})
 }

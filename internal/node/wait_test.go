@@ -35,7 +35,7 @@ import (
 )
 
 // A quiet window ends once both clocks say so, and a wait that had ended
-// when the last round began, or that no time ends, is no reason for a round.
+// when the last round began is no reason for a round.
 func TestNextWait(t *testing.T) {
 	const s = int64(time.Second)
 	const earlier = "0f1e2d3c-4b5a-4968-8776-655443322110"
@@ -45,10 +45,11 @@ func TestNextWait(t *testing.T) {
 		want time.Duration // 0 for no wait
 	}{
 		{"Serving", state.BlockRecord{State: "Serving", StateBootID: testUID, StateBoottime: 80 * s}, 0},
-		{"no quiet window yet", state.BlockRecord{State: "Cleaning", StateBootID: testUID, StateBoottime: 95 * s}, 0},
+		{"no quiet window yet", state.BlockRecord{State: "Cleaning", StateBootID: testUID, StateBoottime: 95 * s}, evidenceRetry},
+		{"no quiet window until the deadline", state.BlockRecord{State: "Cleaning", StateBootID: testUID, StateBoottime: 99*s - int64(CleaningDeadline) - 1}, 0},
 		{"quiet window", state.BlockRecord{State: "Cleaning", StateBootID: testUID, QuietBootID: testUID, QuietBoottime: 93 * s, QuietFloor: 50 * s}, 3 * time.Second},
 		{"quiet window past a suspend", state.BlockRecord{State: "Cleaning", StateBootID: testUID, QuietBootID: testUID, QuietBoottime: 20 * s, QuietFloor: 64 * s}, 4 * time.Second},
-		{"quiet window of an earlier boot", state.BlockRecord{State: "Cleaning", StateBootID: testUID, QuietBootID: earlier, QuietBoottime: 93 * s}, 0},
+		{"quiet window of an earlier boot", state.BlockRecord{State: "Cleaning", StateBootID: testUID, QuietBootID: earlier, QuietBoottime: 93 * s}, evidenceRetry},
 		{"Cooling", state.BlockRecord{State: "Cooling", StateBootID: testUID, StateBoottime: 72 * s}, 2 * time.Second},
 		{"Cooling of an earlier boot", state.BlockRecord{State: "Cooling", StateBootID: earlier, StateBoottime: 72 * s}, 0},
 		{"Cooling with a holder", state.BlockRecord{State: "Cooling", StateBootID: testUID, StateBoottime: 72 * s, ClaimUID: testUID}, 0},
@@ -174,11 +175,91 @@ func TestWaitRounds(t *testing.T) {
 						cancel()
 					}
 					return err
-				}, func() (time.Duration, bool) { return tn.nextWait(boot, boot) })
+				}, func() (time.Duration, bool) { return tn.nextWait(boot, boot) }, nil)
 				if got := tn.block(t).State; got != c.want || cooled < QuietWindow || ended != c.ended || c.ended != 0 && ended-cooled < CoolingTime || rounds != c.rounds {
 					t.Errorf("Cooling after %v, %s after %v, %d rounds; want %s after %v, %d rounds", cooled, got, ended, rounds, c.want, c.ended, c.rounds)
 				}
 			})
 		})
+	}
+}
+
+// Before the quiet window a Cleaning block gets a round each second, which
+// reads the executor's answer and asks again after one that does not hold.
+// Without an answer it is Quarantined at the deadline, and no round more
+// than the periodic ones runs then.
+func TestCleaningRounds(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		calls  int // requests answered with a call left, before those that hold
+		answer bool
+		want   string
+		after  time.Duration // from the start of Cleaning
+		asked  int
+		later  int // rounds from then until 150 s
+	}{
+		{"answered", 2, true, "Cooling", 14 * time.Second, 3, 29},
+		{"no answer", 0, false, "Quarantined", 121 * time.Second, 1, 6},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				tn := newTestNode(t)
+				begin := time.Now()
+				tn.Boottime = func() int64 { return 42 + int64(time.Since(begin)) }
+				tn.Monotonic = tn.Boottime
+				re := tn.res.objs[tn.recorded(t, tn.cleaningEpoch(t))]
+				ctx, cancel := context.WithTimeout(t.Context(), 150*time.Second+time.Millisecond)
+				defer cancel()
+				var boot int64
+				var moved time.Duration
+				asked := map[string]bool{}
+				later := 0
+				_ = tn.Reconcile.Periodic(ctx, reconcile.Period, func(ctx context.Context) error {
+					boot = tn.Boottime()
+					if moved != 0 {
+						later++
+					}
+					// The executor read the request between the rounds.
+					if req := re.Status.Node.EvidenceRequest; req != "" && c.answer {
+						ev := v1alpha1.CleaningEvidence{Nonce: req, FirstToken: "t1", TokenStable: true, OutOfCandidates: true}
+						if len(asked) <= c.calls {
+							ev.Unterminated = 1
+						}
+						re.Status.Kamailio.Evidence = ev
+					}
+					err := errors.Join(tn.Clean(ctx), tn.SyncEpochStatus(ctx))
+					asked[re.Status.Node.EvidenceRequest] = true
+					if state := tn.block(t).State; state != "Cleaning" && moved == 0 {
+						moved = time.Since(begin)
+						if state != c.want {
+							t.Errorf("block %s, want %s", state, c.want)
+						}
+					}
+					return err
+				}, func() (time.Duration, bool) { return tn.nextWait(boot, boot) }, nil)
+				if moved != c.after || len(asked) != c.asked || later != c.later {
+					t.Errorf("moved after %v, %d requests, %d rounds later; want %v, %d, %d", moved, len(asked), later, c.after, c.asked, c.later)
+				}
+			})
+		})
+	}
+}
+
+// The end of a relay, or of a claim that never started one, asks for the
+// waits again, as no round may have seen the block go to Cleaning.
+func TestCleaningWakes(t *testing.T) {
+	for _, started := range []bool{false, true} {
+		tn := newTestNode(t)
+		tn.cleaning = make(chan struct{}, 1)
+		if started {
+			tn.drained(t, "t1")
+		} else {
+			tn.unprepared(t)
+		}
+		select {
+		case <-tn.cleaning:
+		default:
+			t.Errorf("relay started %t: no wake with the block %s", started, tn.block(t).State)
+		}
 	}
 }
