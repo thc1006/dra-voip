@@ -238,9 +238,10 @@ relay_epoch() { echo '{"spec": {"claimUID": "u1"}}'; }
 capture_stop() { :; }
 late=
 r_sh() { wc -l <"$out/relay-R.log"; command sleep 0.3; wc -l <"$out/relay-R.log"; echo "$1"; }
-(for _ in {1..300}; do echo line; command sleep 0.01; done) >"$out/relay-R.log" &
+# It writes until m05_files stops it, or for over a minute.
+(for _ in {1..6000}; do echo line; command sleep 0.01; done) >"$out/relay-R.log" &
 log_pid=$!
-command sleep 0.1
+until [[ -s "$out/relay-R.log" ]]; do command sleep 0.01; done
 echo old >"$out/ng.journal"
 mkdir "$out/c1-1"
 echo '{}' >"$out/c1-1/topology.json"
@@ -259,7 +260,7 @@ echo "$late" >"$out/late"`)
 		t.Errorf("gates.json = %v, %v; want R and R2 by their claims", gates, err)
 	}
 	b, err := os.ReadFile(filepath.Join(out, "ng.journal"))
-	if f := strings.Fields(string(b)); err != nil || len(f) != 4 || f[0] == "0" || f[0] == "300" || f[0] != f[1] || f[3] != "$d/ng.journal" {
+	if f := strings.Fields(string(b)); err != nil || len(f) != 4 || f[0] == "0" || f[0] == "6000" || f[0] != f[1] || f[3] != "$d/ng.journal" {
 		t.Errorf("ng.journal = %q, %v; want it read once R's log is no longer followed", b, err)
 	}
 	kept, err := os.ReadFile(filepath.Join(out, "ng.journal.read"))
