@@ -45,7 +45,7 @@ class Timeline(unittest.TestCase):
                       (1051, "rules", 0, "-j REJECT"), (1052, "requests", 0, RULE), (1052, "rules", 0, RULE)]
         self.node()
         self.put("uac-new.err", "1029.5: received 'SIP/2.0 503 Not Ready\nVia: x\n" * 2)
-        self.sipp((1049, 5, 0), (1050, 6, 2), (1051, 7, 3))
+        self.sipp((1049, 5, 0), (1050, 6, 1), (1051, 7, 3))
 
     def put(self, name, text):
         (self.root / name).write_text(text, encoding="utf-8")
@@ -99,6 +99,10 @@ class Timeline(unittest.TestCase):
                 self.put(name, bad)
                 out = self.analyze()
                 self.assertEqual(([e.split(":")[0] for e in out["errors"]], out["calls"], out["refused_before_start"]), ([name], None, 2))
+
+    def test_bad_row_after_the_first_call(self):
+        self.sipp((1049, 5, 0), (1050, 6, 2), ("x", 7, 3))
+        self.assertEqual(self.analyze()["errors"], ["new.csv: bad Unix time 'x'"])
 
     def test_node(self):
         self.assertEqual(self.analyze()["nodes"], {"cp": {
