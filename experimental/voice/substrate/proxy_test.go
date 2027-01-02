@@ -25,6 +25,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -33,7 +34,8 @@ import (
 
 // serveProxy is kubectl-ate proxy. Its server answers with its process ID,
 // ends the process for a request of /quit, and first starts a program that
-// keeps stderr open for one of /hold.
+// keeps stderr open for one of /hold. After one of /end it exits, which takes
+// some time as it has much memory to give back.
 func serveProxy() {
 	if !slices.Equal(os.Args[2:], []string{"actor", "demo-a", "0:8080", "-a", "demo", "--address", "127.0.0.1"}) {
 		os.Exit(3)
@@ -58,7 +60,15 @@ func serveProxy() {
 				os.Exit(8)
 			}
 		}
-		_, _ = fmt.Fprint(w, os.Getpid())
+		_, _ = fmt.Fprintln(w, os.Getpid())
+		if r.URL.Path == "/end" {
+			memory := make([]byte, 256<<20)
+			for i := 0; i < len(memory); i += 4096 {
+				memory[i] = 1
+			}
+			_ = http.NewResponseController(w).Flush()
+			os.Exit(9)
+		}
 	})}
 	_ = srv.Serve(ln)
 	os.Exit(7)
@@ -161,6 +171,43 @@ func TestProxyKilled(t *testing.T) {
 			t.Errorf("%s: Proxy() = %v after kubectl-ate was killed, want an error that says so", path, err)
 		}
 	}
+}
+
+// TestProxyExits has kubectl-ate exit by itself while Proxy stops it.
+func TestProxyExits(t *testing.T) {
+	current := actorJSON(Running, 2)
+	c, a := proxied(t, &current)
+	err := c.Proxy(t.Context(), a, func(url string) error {
+		resp, err := http.Get(url + "/end")
+		if err != nil {
+			return err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var pid int
+		if _, err := fmt.Fscanln(resp.Body, &pid); pid == 0 {
+			return err
+		}
+		for end := time.Now().Add(20 * time.Second); time.Now().Before(end); {
+			if exiting(pid) {
+				return nil
+			}
+		}
+		return errors.New("kubectl-ate does not exit")
+	})
+	if err == nil || !strings.Contains(err.Error(), "ended during the request") {
+		t.Errorf("Proxy() = %v after kubectl-ate exited, want an error that says so", err)
+	}
+}
+
+// exiting reports whether the process has begun to exit, or is gone.
+func exiting(pid int) bool {
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return true
+	}
+	_, rest, _ := strings.Cut(string(stat), ") ")
+	flags, err := strconv.ParseUint(strings.Fields(rest)[6], 10, 32)
+	return err == nil && flags&0x4 != 0 // PF_EXITING
 }
 
 func TestProxyNotReady(t *testing.T) {
