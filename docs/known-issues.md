@@ -462,6 +462,9 @@ and the Kamailio Pod a host path. None of them passes the `baseline` Pod Securit
 Standard. The chart's namespace, Kamailio's namespace and each namespace in
 `managedNamespaces` must be exempt from Pod Security Admission or labeled `privileged`
 before the install; [the kind setup](../hack/kind/pod-security.yaml) shows the exemption.
+The pod-security item of `dra-voip-plan preflight` and `postinstall-check` compares the
+change times of the API server's admission configuration and of the links to it with the
+start of kube-apiserver, but not the change time of a directory.
 Only an administrator can change those namespaces' `pod-security.kubernetes.io` labels
 afterwards
 ([vap-namespaces.yaml](../deployments/helm/dra-voip/templates/vap-namespaces.yaml)).
