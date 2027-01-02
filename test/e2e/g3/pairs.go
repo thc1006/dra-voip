@@ -58,10 +58,13 @@ type Step struct {
 	DropOne      *[2]float64 `json:"dropOne,omitempty"`
 }
 
-// Spread is the median and the ends of N numbers.
+// Spread is the median, the quartiles and the ends of N numbers. A quartile
+// between two numbers is interpolated.
 type Spread struct {
 	N      int     `json:"n"`
 	Median float64 `json:"median"`
+	Q1     float64 `json:"q1"`
+	Q3     float64 `json:"q3"`
 	Min    float64 `json:"min"`
 	Max    float64 `json:"max"`
 }
@@ -72,7 +75,11 @@ func spread(v []float64) *Spread {
 	}
 	v = slices.Sorted(slices.Values(v))
 	n := len(v)
-	return &Spread{N: n, Median: (v[(n-1)/2] + v[n/2]) / 2, Min: v[0], Max: v[n-1]}
+	quarter := func(i int) float64 {
+		at, rest := i*(n-1)/4, float64(i*(n-1)%4)/4
+		return v[at] + rest*(v[min(at+1, n-1)]-v[at])
+	}
+	return &Spread{N: n, Median: quarter(2), Q1: quarter(1), Q3: quarter(3), Min: v[0], Max: v[n-1]}
 }
 
 // dropOne returns the least and the greatest median of v with one number
