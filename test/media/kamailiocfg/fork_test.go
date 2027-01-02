@@ -435,6 +435,43 @@ func TestG2ForkBothAnswer(t *testing.T) {
 	wantBranchDelete(t, b, "fork-both-answer", other)
 }
 
+// Another callee's 2xx counts as a BYE's time in evt, during the call and
+// after it: that callee gets no ACK, so it may send media until it gives up
+// (RFC 3261 13.3.1.4).
+func TestG2ForkBothAnswerTime(t *testing.T) {
+	k, _, caller, first, second := forkCall(t, "fork-both-time")
+	inv, other := first.next(t, "INVITE "), second.next(t, "INVITE ")
+	// A 2xx without a Via branch sets no time.
+	branch := append([]byte(";branch="), topVia.FindSubmatch(other.b)[1]...)
+	second.reply(rawMsg{bytes.Replace(other.b, branch, nil, 1), other.from}, "200 OK", answerSDP)
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DROP 2xx-no-transaction ci=fork-both-time\n", 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	first.reply(inv, "200 OK", answerSDP)
+	resp := caller.next(t, "SIP/2.0 200")
+	byeTime := func() string {
+		_, bye, _ := k.tuple()
+		return bye
+	}
+	if got := byeTime(); got != "0" {
+		t.Fatalf("evt's BYE time after the first 2xx: %s, want 0", got)
+	}
+	second.reply(other, "200 OK", answerSDP)
+	if !eventually(func() bool { return byeTime() != "0" }) {
+		t.Errorf("no BYE time in evt after the second 2xx; Kamailio logged:\n%s", k.logLines("G2-"))
+	}
+	endForkCall(t, k, caller, first, "fork-both-time", resp)
+	k.settled("fork-both-time")
+	last := byeTime()
+	// Sent again until evt's time, in whole seconds, is a later one.
+	if !eventually(func() bool {
+		second.reply(other, "200 OK", answerSDP)
+		return byeTime() != last
+	}) {
+		t.Errorf("evt's BYE time is still %s after a second 2xx that came after the call; Kamailio logged:\n%s", last, k.logLines("G2-"))
+	}
+}
+
 // A branch whose offer failed is not sent, and has no side at the relay to
 // delete: once the other answers, the relay gets the call's delete alone.
 func TestG2ForkBranchNotOffered(t *testing.T) {
