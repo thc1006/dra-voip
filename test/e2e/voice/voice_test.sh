@@ -99,7 +99,9 @@ cat >"$T/fakes/voice-receiver" <<'EOF2'
 echo "{\"turns\": [${HEARD:-{\"expected_frames\": 27\}}]}"
 exit 2
 EOF2
-printf '#!/bin/sh\n' | tee "$T/fakes/caller" "$T/bin/kubectl" >/dev/null
+# shellcheck disable=SC2016 # the fake caller expands them
+printf '#!/bin/sh\n[ "$1" != -captured ] || exit "${CAPTURED:-0}"\n' >"$T/fakes/caller"
+printf '#!/bin/sh\n' >"$T/bin/kubectl"
 # shellcheck disable=SC2016 # the fake go expands TREE
 printf '#!/bin/sh\ncp "%s"/* "$TREE/_output/voice-bin/"\n' "$T/fakes" >"$T/bin/go"
 printf '#!/bin/sh\nexec /bin/sleep 0.05\n' >"$T/bin/sleep"
@@ -132,4 +134,5 @@ fails pjsua-unread "pjsua: no whole reply in rec.wav" HEARD=' '
 fails early "d1 ended before relay-2 was a candidate" VOICE_DRAINS=1 SHORT=d1
 fails drained "d1-after did not go through relay-2" VOICE_DRAINS=1 DRAINED=1010
 fails killed "f1-after did not go through relay-2" VOICE_KILLS=1 KILLED=3010
+fails ssrc "ssrc: the packets of the new SSRC did not all get to the gateway" CAPTURED=1
 echo "voice_test.sh: ok"

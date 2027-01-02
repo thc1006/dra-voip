@@ -28,7 +28,8 @@
 #            status 0 and a recording of the gateway's reply
 #   ssrc     a call of 20 s, interrupted every 6 s, whose caller has another
 #            SSRC from the second interruption on, and has to hear nothing
-#            more, since the gateway takes only the first SSRC
+#            more, since the gateway takes only the first SSRC. The bridge's
+#            capture has to show that the second interruption got there
 #   other    a call whose gateway expects the relay of another node, and so
 #            has to refuse it with 488
 #   dN, fN   a call of 60 s, interrupted every 6 s, whose relay Pod is
@@ -302,5 +303,7 @@ step "the records"
 "${kubectl[@]}" get events -A -o json >"$out/events.json"
 evidence
 stop_captures
+"$bins/caller" -captured "$out/capture/bridge.pcap" -out "$out/calls/ssrc" -gateway "$callee:4000" ||
+  flunk "ssrc: the packets of the new SSRC did not all get to the gateway"
 ((${#failed[@]} == 0)) || fail "failed: $(printf '%s; ' "${failed[@]}")"
 step "done"

@@ -23,6 +23,9 @@ limitations under the License.
 // -call, after the kernel got a packet of the reply.
 //
 // It fails if it did not hear what such a call has to have: see judge.
+//
+// With -captured it places no call, and checks in a capture that the second
+// interruption of an earlier one got to the gateway: see arrived.
 package main
 
 import (
@@ -45,8 +48,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g711"
 	"github.com/thc1006/dra-voip/test/media/inject"
+	"github.com/thc1006/dra-voip/test/media/rtp"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
 	"github.com/thc1006/dra-voip/test/media/sipua"
 	"github.com/thc1006/dra-voip/test/media/wav"
@@ -555,9 +560,57 @@ func longTone(path string) error {
 	return wav.Write(path, 8000, pcm)
 }
 
+// arrived fails unless udps has each packet of r's second interruption on its
+// way to gateway.
+func (r *report) arrived(udps []capture.UDP, gateway netip.AddrPort) error {
+	type packet struct {
+		ssrc uint32
+		seq  uint16
+	}
+	there := map[packet]bool{}
+	for _, u := range udps {
+		if h, _, err := rtp.Parse(u.Payload); err == nil && u.Dst == gateway {
+			there[packet{h.SSRC, h.Seq}] = true
+		}
+	}
+	loud := r.interruptions()
+	if len(loud) < 2 {
+		return errors.New("the call had no second interruption")
+	}
+	for _, p := range loud[1] {
+		if !there[packet{p.SSRC, p.Seq}] {
+			return fmt.Errorf("packet %d of SSRC %d did not get to %s", p.Seq, p.SSRC, gateway)
+		}
+	}
+	return nil
+}
+
+// checkCapture is arrived for the call.json in dir and the capture in file.
+func checkCapture(file, dir, gateway string) error {
+	to, err := netip.ParseAddrPort(gateway)
+	if err != nil {
+		return err
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "call.json"))
+	if err != nil {
+		return err
+	}
+	var r report
+	if err := json.Unmarshal(b, &r); err != nil {
+		return err
+	}
+	udps, _, err := capture.ReadUDP(file)
+	if err != nil {
+		return err
+	}
+	return r.arrived(udps, to)
+}
+
 func run() (err error) {
 	c := caller{msgs: make(chan sipua.Msg, 64), barging: make(chan time.Time, 1), frames: map[uint32][]byte{}}
 	tone := flag.String("long-tone", "", "only write 10 s of the 660 Hz tone to this WAV file")
+	captured := flag.String("captured", "", "only check this capture for the second interruption of the call in -out")
+	gateway := flag.String("gateway", "", "RTP address of the gateway, for -captured")
 	self := flag.String("addr", "", "our SIP address")
 	port := flag.Uint("rtp", 4000, "our RTP port")
 	proxy := flag.String("proxy", "", "SIP address of the proxy")
@@ -573,6 +626,9 @@ func run() (err error) {
 	flag.Parse()
 	if *tone != "" {
 		return longTone(*tone)
+	}
+	if *captured != "" {
+		return checkCapture(*captured, c.out, *gateway)
 	}
 	if c.self, err = netip.ParseAddrPort(*self); err != nil {
 		return err
