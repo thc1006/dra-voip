@@ -795,7 +795,8 @@ The commands below are for attempt 1. For attempt 2, give `go test` and the G3 r
 change `-attempt 1` to `-attempt 2` in `$F` for `g2path.sh`, and set `M04_ATTEMPT=2` for
 `m04lab.sh`. Attempt 3 takes 3 in the same places. [docs/acceptance.md](acceptance.md) has the rule
 that makes one verdict of the three, and says which runs may be made again. For the core cases of
-the G3 runner, its `audit-series` applies that rule. No script does for the others.
+the G3 runner, its `audit-series` applies that rule, and for M01 and M20 its `audit-path`. No script
+does for the others.
 
 ### M01, M20 and M04
 
@@ -864,6 +865,18 @@ d11-stage/bin/path judge -formal m20-port-block-1
 G0RUN_VARIANT="-case M20 -variant stop-relay $F" d11-stage/g2path.sh d11-stage m20-stop-relay-1
 d11-stage/bin/path judge -formal m20-stop-relay-1
 ```
+
+After the three attempts of a series, give [the G3 runner](#the-g3-runner)'s `g3run` their
+directories in the order of the attempts, one variant at a time:
+
+```
+~/g3run audit-path m01-1 m01-2 m01-3
+```
+
+It prints the verdict of the series, with the reasons of each run that is not PASS, and exits 0
+only for PASS. It prints none if the runs differ in case, variant, series, plan, oracle, commit or
+images, or if a file that a `run.json` lists has changed. It does not read the runs that M01's call
+makes for other cases.
 
 A formal run of M04 is judged by `m04lab.sh` itself, into `verdict.txt` and `run.json` as a check
 is. `M04_WORKERB=1` or `M04_LOAD=1` before the line gives the other variants:
@@ -1137,8 +1150,8 @@ cd ~/dra-voip
 ```
 
 Three attempts make a verdict by the rule for [the core cases](#the-core-cases-on-the-lab):
-`~/g3run audit-series` applies it to the cases of this second table, and no script does for those
-of `g2path.sh`.
+`~/g3run audit-series` applies it to the cases of this second table, and `~/g3run audit-path` to
+those of `g2path.sh`.
 
 ## Restoring the host
 
