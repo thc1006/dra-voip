@@ -76,6 +76,9 @@ func (e *Executor) Fence(ctx context.Context) error {
 	if _, err := e.kube.ControlTerms.UpdateStatus(ctx, ct); err != nil {
 		return err
 	}
+	if err := fault.Point(fault.ExecutorFenceAfterAck); err != nil {
+		return err
+	}
 	return e.saveAcked(r)
 }
 

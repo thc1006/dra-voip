@@ -97,6 +97,8 @@ const (
 	ExecutorApplyBeforeAck = "executor/apply-before-ack"
 	// Before Fence writes the ControlTerm's fenceAck.
 	ExecutorFenceBeforeAck = "executor/fence-before-ack"
+	// Once the API server took the fenceAck, as if its reply was lost.
+	ExecutorFenceAfterAck = "executor/fence-after-ack"
 )
 
 // ErrReorder tells the caller of StartRegisterEarly to register first.
@@ -160,4 +162,5 @@ var all = []string{
 	ExecutorApplyBeforeWrite,
 	ExecutorApplyBeforeAck,
 	ExecutorFenceBeforeAck,
+	ExecutorFenceAfterAck,
 }
