@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,14 +28,17 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 )
 
-// result is what a run's directory says of its reuse.
+// result is what a run's directory says of its reuse. Begin and End are
+// times on the node's CLOCK_BOOTTIME.
 type result struct {
 	target
-	BootID        string `json:"bootID"`
-	OldClaim      string `json:"oldClaim"`
-	NextClaim     string `json:"nextClaim"`
-	CandidateFrom int64  `json:"candidateFrom"`
-	CandidateTo   int64  `json:"candidateTo"`
+	BootID    string            `json:"bootID"`
+	OldClaim  string            `json:"oldClaim"`
+	NextClaim string            `json:"nextClaim"`
+	Begin     int64             `json:"begin"`
+	End       int64             `json:"end"`
+	Restarts  int               `json:"restarts"`
+	Intervals map[string]bounds `json:"intervalsNS"`
 }
 
 // read returns the result of the run in dir.
@@ -52,7 +56,14 @@ func read(dir string) (result, error) {
 		return r, err
 	}
 	r.BootID, r.OldClaim, r.NextClaim = s.To.BootID, s.Old.Spec.ClaimUID, s.Next.Spec.ClaimUID
-	r.CandidateFrom, r.CandidateTo = s.From.Boottime, s.To.Boottime
+	r.Begin, r.End = s.Begin.Boottime, s.To.Boottime
+	nodeLog, err := readLogs(dir, "node-*.log")
+	if err != nil {
+		return r, err
+	}
+	if r.Intervals, r.Restarts, err = r.times(s, nodeLog); err != nil {
+		return r, err
+	}
 	return r, nil
 }
 
@@ -72,4 +83,22 @@ func readSamples(file string) ([]sample, error) {
 		}
 		samples = append(samples, s)
 	}
+}
+
+// readLogs joins the logs in dir that match pattern. A last line without
+// its end is left out: the log was still being written.
+func readLogs(dir, pattern string) ([]byte, error) {
+	files, err := filepath.Glob(filepath.Join(dir, pattern))
+	if err != nil {
+		return nil, err
+	}
+	var all []byte
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, b[:bytes.LastIndexByte(b, '\n')+1]...)
+	}
+	return all, nil
 }
