@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,6 +34,9 @@ import (
 	"syscall"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/labctl"
 )
@@ -42,6 +46,7 @@ import (
 type watcher struct {
 	target
 	exec       lab.Exec
+	start      lab.Starter
 	clock      []string // argv that prints the node's boot ID and /proc/uptime
 	kubeconfig string
 	pause      time.Duration // between two samples
@@ -50,7 +55,7 @@ type watcher struct {
 func watchCommand(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("watch", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	w := watcher{exec: lab.LocalExec(), pause: time.Second}
+	w := watcher{exec: lab.LocalExec(), start: lab.LocalStarter(), pause: time.Second}
 	fs.StringVar(&w.Node, "node", "", "the node whose block is reused")
 	fs.StringVar(&w.Block, "block", "", "the block's device name")
 	fs.StringVar(&w.kubeconfig, "kubeconfig", "", "the lab's kubeconfig")
@@ -95,6 +100,12 @@ func (w watcher) watch(ctx context.Context, dir string, stdout, stderr io.Writer
 		return err
 	}
 	defer func() { err = errors.Join(err, f.Close()) }()
+	ctx, stop := context.WithCancel(ctx)
+	logs := follower{watcher: w, dir: dir}
+	defer func() {
+		stop()
+		logs.wait()
+	}()
 	enc := json.NewEncoder(f)
 	var first sample
 	ready := false
@@ -102,13 +113,16 @@ func (w watcher) watch(ctx context.Context, dir string, stdout, stderr io.Writer
 		if ctx.Err() != nil {
 			return fmt.Errorf("the next relay is no candidate yet: %w", ctx.Err())
 		}
-		s, err := w.sample(ctx)
+		s, pods, err := w.sample(ctx)
+		if err == nil {
+			err = logs.drivers(ctx, pods)
+		}
 		if err != nil {
 			_, _ = fmt.Fprintln(stderr, "reusemeasure: no sample:", err)
 			continue
 		}
 		if !ready {
-			if _, err := w.holder(s); err != nil {
+			if err := w.begin(ctx, &logs, s, pods); err != nil {
 				_, _ = fmt.Fprintln(stderr, "reusemeasure: not ready:", err)
 				continue
 			}
@@ -124,20 +138,59 @@ func (w watcher) watch(ctx context.Context, dir string, stdout, stderr io.Writer
 	}
 }
 
-// sample reads the cluster once.
-func (w watcher) sample(ctx context.Context) (s sample, err error) {
+// begin returns nil once s can be the first sample: the block's relay is a
+// candidate, its log is followed, and dra-voip-node's log is there from its
+// first event.
+func (w watcher) begin(ctx context.Context, logs *follower, s sample, pods []corev1.Pod) error {
+	old, err := w.holder(s)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(pods, func(p corev1.Pod) bool { return string(p.UID) == old.Spec.PodUID })
+	if i < 0 {
+		return fmt.Errorf("no Pod %s on %s", old.Spec.PodUID, w.Node)
+	}
+	if !logs.relay {
+		if err := logs.follow(ctx, "relay.log", pods[i], "relay"); err != nil {
+			return err
+		}
+		logs.relay = true
+	}
+	b, err := os.ReadFile(filepath.Join(logs.dir, "node-0.log"))
+	if err != nil {
+		return err
+	}
+	// The last line may still be cut short; the events before it count.
+	record, _ := g1.ReadEvents(bytes.NewReader(b))
+	if len(record) == 0 || record[0].Seq != 1 || record[0].BootID != s.Start.BootID {
+		return errors.New("dra-voip-node's log does not show its first event, in the boot that ssh reads")
+	}
+	return nil
+}
+
+// sample reads the cluster once, and the Pods on the node.
+func (w watcher) sample(ctx context.Context) (s sample, pods []corev1.Pod, err error) {
+	var l corev1.PodList
+	if err := w.get(ctx, &l, "pods", "-A", "--field-selector", "spec.nodeName="+w.Node); err != nil {
+		return s, nil, err
+	}
+	for _, p := range l.Items {
+		if d, ok := driverOf(p); ok {
+			s.Drivers = append(s.Drivers, d)
+		}
+	}
 	if err := w.get(ctx, &s.Epochs, "relayepochs"); err != nil {
-		return s, err
+		return s, nil, err
 	}
 	if s.Start, err = w.now(ctx); err != nil {
-		return s, err
+		return s, nil, err
 	}
 	if err := w.get(ctx, &s.Sets, "setauthorities"); err != nil {
-		return s, err
+		return s, nil, err
 	}
 	s.End, err = w.now(ctx)
 	s.End.Boottime += uptimeTick
-	return s, err
+	return s, l.Items, err
 }
 
 func (w watcher) get(ctx context.Context, v any, args ...string) error {
@@ -164,4 +217,61 @@ func (w watcher) now(ctx context.Context) (stamp, error) {
 	}
 	up, err := strconv.ParseInt(strings.Replace(f[1], ".", "", 1), 10, 64)
 	return stamp{f[0], up * uptimeTick}, err
+}
+
+// driverOf returns the container of dra-voip-node in p if it runs there.
+func driverOf(p corev1.Pod) (driver, bool) {
+	if p.Namespace != "dra-voip-system" || p.Labels["app.kubernetes.io/name"] != "dra-voip-node" {
+		return driver{}, false
+	}
+	for _, c := range p.Status.ContainerStatuses {
+		if c.Name == "node" && c.State.Running != nil {
+			return driver{string(p.UID), c.ContainerID, c.ImageID, c.RestartCount}, true
+		}
+	}
+	return driver{}, false
+}
+
+// follower copies container logs to files in dir.
+type follower struct {
+	watcher
+	dir        string
+	containers []string // of dra-voip-node; the log of number i is node-i.log
+	relay      bool     // whether the old relay's log is followed
+	procs      []lab.Proc
+}
+
+// drivers follows each container of dra-voip-node among pods from its start.
+func (l *follower) drivers(ctx context.Context, pods []corev1.Pod) error {
+	for _, p := range pods {
+		d, ok := driverOf(p)
+		if !ok || slices.Contains(l.containers, d.ContainerID) {
+			continue
+		}
+		if err := l.follow(ctx, fmt.Sprintf("node-%d.log", len(l.containers)), p, "node"); err != nil {
+			return err
+		}
+		l.containers = append(l.containers, d.ContainerID)
+	}
+	return nil
+}
+
+func (l *follower) follow(ctx context.Context, name string, p corev1.Pod, container string) error {
+	f, err := os.Create(filepath.Join(l.dir, name))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }() // kubectl has its own descriptor
+	proc, err := l.start(ctx, []string{"kubectl", "--kubeconfig", l.kubeconfig, "logs", "-f", "-n", p.Namespace, p.Name, "-c", container}, f, nil)
+	if err == nil {
+		l.procs = append(l.procs, proc)
+	}
+	return err
+}
+
+// wait waits for each kubectl, which the end of its context kills.
+func (l *follower) wait() {
+	for _, p := range l.procs {
+		_, _ = p.Wait()
+	}
 }
