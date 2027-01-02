@@ -149,19 +149,21 @@ func TestOtherSSRC(t *testing.T) {
 		due    int64
 		sent   []sent // from the second interruption on
 		got    []got
+		bye    int64
 		ok     bool
 	}{
-		{"silence after it", time.Minute, 3e9, interruption(3000, 8), short, true},
-		{"sent late, after the last packet", time.Minute, 890e6, interruption(910, 8), short, true},
-		{"reply to it", time.Minute, 3e9, interruption(3000, 8), append(short[:36:36], reply(3260, 30)...), false},
-		{"not sent", time.Minute, 3e9, nil, short, false},
-		{"not sent in a call without a length", 0, 3e9, nil, short, false},
-		{"cut short", time.Minute, 3e9, interruption(3000, 8)[:2], short, false},
-		{"from the same SSRC", time.Minute, 3e9, interruption(3000, 7), short, false},
+		{"silence after it", time.Minute, 3e9, interruption(3000, 8), short, 4040e6, true},
+		{"hung up too early after it", time.Minute, 3e9, interruption(3000, 8), short, 4040e6 - 1, false},
+		{"sent late, after the last packet", time.Minute, 890e6, interruption(910, 8), short, 20e9, true},
+		{"reply to it", time.Minute, 3e9, interruption(3000, 8), append(short[:36:36], reply(3260, 30)...), 20e9, false},
+		{"not sent", time.Minute, 3e9, nil, short, 20e9, false},
+		{"not sent in a call without a length", 0, 3e9, nil, short, 20e9, false},
+		{"cut short", time.Minute, 3e9, interruption(3000, 8)[:2], short, 20e9, false},
+		{"from the same SSRC", time.Minute, 3e9, interruption(3000, 7), short, 20e9, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := caller{length: tc.length, reseed: true, rep: report{Barges: []barge{{Due: 110e6}, {Due: tc.due}},
-				Sent: append(interruption(110, 7), tc.sent...), Got: tc.got}}
+				Sent: append(interruption(110, 7), tc.sent...), Got: tc.got, Bye: tc.bye}}
 			if err := c.judge(); (err == nil) != tc.ok {
 				t.Errorf("judge() = %v, want ok %v", err, tc.ok)
 			}
