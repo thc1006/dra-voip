@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/thc1006/dra-voip/internal/binrpc"
@@ -38,8 +39,12 @@ const noKey = "Key name doesn't exist in htable."
 // unreadReason begins the admission reason while the record cannot be read.
 const unreadReason = "the local record cannot be read"
 
-// callsUnread ends the admission reason while the calls cannot be read.
-const callsUnread = "new calls get 503 until the executor can read Kamailio's calls and evidence counters"
+// callsUnread ends the admission reason while the calls cannot be read, and
+// relaysUnread while leftRelays fails.
+const (
+	callsUnread  = "new calls get 503 until the executor can read Kamailio's calls and evidence counters"
+	relaysUnread = "new calls get 503 until the executor can list the SetAuthorities and RelayEpochs"
+)
 
 // The key unread of tok begins with unreadOpen if a read error of the record
 // closed an open Kamailio, and with unreadClosed if it was closed already.
@@ -84,9 +89,15 @@ func (e *Executor) record(ctx context.Context) (Record, error) {
 				return Record{}, errors.Join(terr, e.setGate(ctx, 0))
 			}
 			relays, rerr := e.counted(ctx)
+			unread := callsUnread
+			if rerr == nil && !r.Lost {
+				var left []string
+				left, rerr = e.leftRelays(ctx)
+				relays, unread = append(relays, left...), relaysUnread
+			}
 			if rerr != nil {
 				return Record{}, e.closeAdmission(ctx, errors.Join(err, rerr), "RecordLost",
-					"the local record is lost; "+callsUnread,
+					"the local record is lost; "+unread,
 					"the local record is lost and auth_ready 0 is not confirmed; Kamailio may still admit new calls")
 			}
 			r, e.behind, err = Record{FenceAbove: ct.Spec.Term, Unmarked: append(r.Unmarked, relays...)}, nil, nil
@@ -285,6 +296,35 @@ func (e *Executor) counted(ctx context.Context) ([]string, error) {
 		add(t)
 	}
 	return relays, errors.Join(err, werr)
+}
+
+// leftRelays returns the relays that are neither registered nor marked and
+// that an acknowledged SetAuthority names, or that none names and that drain
+// or have ended. A record that is gone may have had them as candidates.
+func (e *Executor) leftRelays(ctx context.Context) ([]string, error) {
+	sets, err := e.allSets(ctx)
+	if err != nil {
+		return nil, err
+	}
+	l, err := e.kube.RelayEpochs.List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	var relays []string
+	for _, re := range l.Items {
+		relay := relayOfEpoch(&re)
+		i := slices.IndexFunc(sets.Items, func(sa v1alpha1.SetAuthority) bool {
+			return sa.Spec.SetID == re.Spec.SetID && relayOf(sa.Spec) == relay
+		})
+		left := re.Status.Node.Phase != "Registrable"
+		if i >= 0 {
+			left = !neverCandidate(&sets.Items[i], Record{})
+		}
+		if left && unmarked(&re) {
+			relays = append(relays, relay)
+		}
+	}
+	return relays, nil
 }
 
 // warnNoRelay records a Warning Event if the number n of live calls that name

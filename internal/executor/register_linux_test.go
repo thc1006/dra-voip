@@ -728,12 +728,79 @@ func TestMarkLostRestored(t *testing.T) {
 		if err := e.reconcile(t.Context()); errors.Is(err, ErrRecordLost) != started {
 			t.Errorf("record started %t: reconcile = %v, want the record lost: %t", started, err, started)
 		}
-		if a, b := api.epochs[0].Status.Kamailio.Candidate, api.epochs[1].Status.Kamailio.Candidate; !a || b {
-			t.Errorf("record started %t: the call's relay marked %t, the ended call's %t; want true, false", started, a, b)
+		// Without the record, nothing says that the ended call's was no candidate.
+		if a, b := api.epochs[0].Status.Kamailio.Candidate, api.epochs[1].Status.Kamailio.Candidate; !a || b == started {
+			t.Errorf("record started %t: the call's relay marked %t, the ended call's %t; want true, %t", started, a, b, !started)
 		}
 		if !api.epochs[2].Status.Kamailio.Candidate {
 			t.Errorf("record started %t: the relay with evidence counters is not marked", started)
 		}
+	}
+}
+
+// A record that is gone when Kamailio restarted may have had each relay that
+// drains or has ended as a candidate, unless its SetAuthority shows that it
+// was not. So may one whose SetAuthority goes away after that. Kamailio stays
+// closed while that cannot be read.
+func TestMarkGoneRestarted(t *testing.T) {
+	e, ctl, api := applier(t)
+	first := api.epochs[0]
+	api.epochs = nil
+	for _, c := range []struct {
+		claim, phase string
+		set          int32 // of a SetAuthority that was acknowledged
+	}{{"claim-1", "Draining", 0}, {"claim-2", "Draining", 0}, {"claim-3", "Ended", 0}, {"claim-4", "Registrable", 0}, {"claim-5", "Quarantined", 0},
+		{"claim-6", "Ended", 0}, {"claim-7", "Starting", 0}, {"claim-8", "Draining", 8}, {"claim-9", "Registrable", 9},
+		{"claim-10", "DrainComplete", 0}, {"claim-11", "Serving", 0}, {"claim-12", "Draining", 12}} {
+		re := first
+		re.Name, re.Spec.ClaimUID, re.Status.Node.Phase = c.claim, c.claim, c.phase
+		re.Status.Kamailio.Registered = c.claim == "claim-6"
+		if c.set != 0 {
+			re.Spec.SetID = c.set
+			api.sets[c.claim] = &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: c.claim},
+				Spec:   v1alpha1.SetAuthoritySpec{SetID: c.set, ClaimUID: c.claim, Epoch: re.Spec.Epoch},
+				Status: v1alpha1.SetAuthorityStatus{Term: 3}}
+		}
+		api.epochs = append(api.epochs, re)
+	}
+	// One of another set that names claim-12 does not speak for its set.
+	api.sets["claim-12"].Spec.SetID, api.sets["claim-12"].Status.Term = 13, 0
+	lose(t, e)
+	restart(ctl)
+	down := errors.New("etcdserver: request timed out")
+	for name, c := range map[string]struct {
+		setsErr, listErr error
+		next             string
+	}{"no SetAuthorities": {setsErr: down}, "no RelayEpochs": {listErr: down}, "more SetAuthorities": {next: "next"}} {
+		// A new executor writes the admission again.
+		e = reopen(t, e, ctl)
+		ctl.shv["auth_ready"], api.term.Status.Admission = 1, "Open"
+		api.setsErr, api.listErr, api.setsNext = c.setsErr, c.listErr, c.next
+		err := e.Reopen(t.Context())
+		if st := api.term.Status; err == nil || ctl.shv["auth_ready"] != 0 || st.Admission != "Closed" || !strings.HasSuffix(st.AdmissionReason, relaysUnread) {
+			t.Errorf("%s: %v, auth_ready %d, ControlTerm status %+v; want an error and Kamailio closed", name, err, ctl.shv["auth_ready"], st)
+		}
+		if _, err := e.Load(); !errors.Is(err, ErrRecordLost) {
+			t.Errorf("%s: Load = %v, want no record", name, err)
+		}
+	}
+	api.setsErr, api.listErr, api.setsNext = nil, nil, ""
+	_ = e.Reopen(t.Context())
+	for _, name := range []string{"claim-8", "claim-9", "claim-12"} {
+		delete(api.sets, name)
+	}
+	_ = e.reconcile(t.Context())
+	api.epochs[6].Status.Node.Phase = "Registrable"
+	_ = e.reconcile(t.Context())
+	var marked []string
+	for _, re := range api.epochs {
+		if re.Status.Kamailio.Candidate {
+			marked = append(marked, re.Name)
+		}
+	}
+	// set-7 names claim-1 and was never acknowledged.
+	if want := []string{"claim-2", "claim-3", "claim-8", "claim-9", "claim-10", "claim-12"}; !slices.Equal(marked, want) {
+		t.Errorf("marked %q, want %q", marked, want)
 	}
 }
 
