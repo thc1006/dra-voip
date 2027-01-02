@@ -38,7 +38,7 @@ func TestLabSequences(t *testing.T) {
 	s := newSeqLab(t)
 	s.applied(s.authority().Spec)
 	// A run starts from what the one before leaves.
-	s.run(map[int]seqBody{2: s.lab2, 3: s.lab3, 4: s.lab4, 7: s.lab7, 8: s.lab8})
+	s.run(map[int]seqBody{2: s.lab2, 3: s.lab3, 4: s.lab4, 5: s.lab5, 6: s.lab6, 7: s.lab7, 8: s.lab8})
 }
 
 // wait is the random timing between two steps: the executor ticks each
