@@ -79,6 +79,29 @@ func writeIn(t *testing.T, dir, name, body string) {
 	}
 }
 
+// The verdict of a case that has a variant of g2path.sh says that it does
+// not cover that one.
+func TestAuditWithout(t *testing.T) {
+	t.Cleanup(func() { delete(pathVariants, "NG04") })
+	pathVariants["NG04"] = "dtls"
+	dirs := labM17(t, 2, "formal", oneHead, hold, hold)
+	checks := labM17(t, 2, "check", oneHead, hold, hold)
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{append([]string{"audit-series", "-series=2", "M17"}, dirs...),
+			"M17 series 2: PASS [\"PASS\" \"PASS\" \"PASS\"]\nNG04 series 2 without dtls, which audit-path reads: PASS [\"PASS\" \"PASS\" \"PASS\"]\n"},
+		{[]string{"audit-check", "-commit=" + oneHead[0], "-series=2", "M17", checks[0]},
+			"M17 series 2 attempt 1: PASS []\nNG04 series 2 attempt 1 without dtls, which audit-path reads: PASS []\n"},
+	} {
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), tc.args, &stdout, &stderr); code != 0 || stdout.String() != tc.want {
+			t.Errorf("%s: exit %d, %q, %q; want 0 and %q", tc.args[0], code, stdout.String(), stderr.String(), tc.want)
+		}
+	}
+}
+
 func TestOfThree(t *testing.T) {
 	for _, tc := range []struct {
 		v    []runjson.VerdictValue

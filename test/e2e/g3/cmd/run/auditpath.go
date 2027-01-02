@@ -31,6 +31,19 @@ import (
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
+// pathVariants are the variants of cases of the G3 runner that g2path.sh
+// runs, which the runner's own series lack.
+var pathVariants = map[string]string{"M19": "dtls", "NG15": "dtls"}
+
+// without says which variant a verdict of the runner's series of the case
+// does not cover.
+func without(caseID string) string {
+	if v := pathVariants[caseID]; v != "" {
+		return " without " + v + ", which audit-path reads"
+	}
+	return ""
+}
+
 // pathSeries is what the three runs of a formal series of g2path.sh share.
 type pathSeries struct {
 	caseID       string
