@@ -71,7 +71,7 @@ func (w *worker) Ask(ctx context.Context, a voice.Assignment, t wire.Turn) (stri
 		switch {
 		case errors.Is(err, errFull):
 			w.seen.Status = "capacity-full"
-		case ended(ctx) == nil:
+		case errors.Is(err, errShort):
 			w.seen.Status = "time-short"
 		}
 		return "", err
