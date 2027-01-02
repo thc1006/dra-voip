@@ -978,6 +978,48 @@ again from the evidence, also of a study that stopped, with why a run does not c
 worker-a's time since boot, in nanoseconds, from the events that its dra-voip-node logged. The
 statistics of each interval are there only if all 20 runs count.
 
+### The time until a block is used again
+
+*Not yet run from this guide.* [test/e2e/g2/reusemeasure](../test/e2e/g2/reusemeasure) compares two
+builds of dra-voip-node, A and B, by the time from the end of a relay until its block is Available,
+and from then until the next relay on the block is a Kamailio candidate. Build it on the development
+host and copy it:
+
+```
+CGO_ENABLED=0 go build -o _output/reusemeasure ./test/e2e/g2/reusemeasure
+scp _output/reusemeasure <lab-host>:reusemeasure
+```
+
+On the lab host, make the plan once. It has 42 pairs of runs, in an order that the seed draws:
+
+```
+mkdir ~/reuse-study && ~/reusemeasure plan <seed> >~/reuse-study/plan.json
+```
+
+Before each run, have the run's build of dra-voip-node on both workers, the chart with one block on
+worker-a, one relay on it that is a candidate, and a second relay for worker-a that waits Pending
+for the block. There must be no calls. Start `watch`, and delete the first relay's Pod once it
+prints `ready`. In a run whose `restart` is true in the plan, also delete dra-voip-node's Pod on
+worker-a while the block is Cleaning or Cooling:
+
+```
+b=~/dra-voip-lab/builds/$(cat ~/dra-voip-lab/current)
+~/reusemeasure watch -kubeconfig=$b/kubeconfig -ssh=$b/ssh -addr=10.78.0.11 -node=worker-a \
+  -block=<block> ~/reuse-study/<run>
+~/reusemeasure read ~/reuse-study/<run>
+```
+
+`watch` ends when the second relay is a candidate. It changes nothing on the lab. `read` prints the
+times of the run, or why it does not count. Make the second run of a pair right after the first,
+with the relay that came in the first and without a reboot of worker-a. A run that failed because of
+the lab or of `watch` is repeated together with the other run of its pair: move both directories to
+other names first. A run that failed for another reason is not repeated, as the build may be the
+cause.
+
+`~/reusemeasure compare ~/reuse-study` prints the medians of both builds and of their paired
+difference, and exits 0 only if all 84 runs count. The intervals are in nanoseconds on worker-a's
+clock, each as its least and its most.
+
 ## Restoring the host
 
 `revert` leaves the lab at its base snapshot, and `down` removes it. What `down` leaves
@@ -988,8 +1030,8 @@ below. *Not yet run from this guide.*
   build's records in `builds/`, and `persistent/`. `.cache/dra-voip-lab` holds the base
   image, `dra-voip-evidence` the evidence, and `dra-voip-suites`, `d11-stage` and
   `dra-voip-remote` what the runs above used, besides `plan.json`, the clone `dra-voip`,
-  `g3run`, `x04timing`, `d08-stage`, `g3-evidence`, `g3-formal-1`, `x04-timing` and the directories you named for the
-  runs' output. `dra-voip-d11` holds D11's plans and oracle, and what `d11.sh` collected in each
+  `g3run`, `x04timing`, `reusemeasure`, `d08-stage`, `g3-evidence`, `g3-formal-1`, `x04-timing`,
+  `reuse-study` and the directories you named for the runs' output. `dra-voip-d11` holds D11's plans and oracle, and what `d11.sh` collected in each
   run of D11-G1 and D11. The test copies that to the development host, except the directories
   `runs/<run>.host`, which have the lab host's own nftables rules, ip rules and routing table 52.
   `.dra-voip-lab.lock` is the lab lock's file. Remove what is not kept.
