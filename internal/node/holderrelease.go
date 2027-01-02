@@ -122,16 +122,12 @@ func (n *Node) releaseHolder(ctx context.Context, kube kubernetes.Interface, s v
 	case refusal != "":
 		return refusal, nil
 	}
-	// Of every namespace, managed or not.
-	lctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
-	l, err := kube.ResourceV1().ResourceClaims(metav1.NamespaceAll).List(lctx, metav1.ListOptions{})
-	cancel()
-	switch {
+	switch found, err := claimInAPI(ctx, kube, s.ClaimUID); {
 	case apierrors.IsForbidden(err):
 		return "dra-voip-node may not list the claims of every namespace", nil
 	case err != nil:
 		return "", fmt.Errorf("list claims: %w", err)
-	case slices.ContainsFunc(l.Items, func(c resourceapi.ResourceClaim) bool { return string(c.UID) == s.ClaimUID }):
+	case found:
 		return "the claim is still in the API", nil
 	}
 	switch listed, err := kubelet.HasClaim(n.KubeletCheckpoint, s.ClaimUID); {
@@ -147,6 +143,27 @@ func (n *Node) releaseHolder(ctx context.Context, kube kubernetes.Interface, s v
 		return err.Error(), nil
 	}
 	return n.clearHolder(ctx, s.Block, s.ClaimUID)
+}
+
+// claimInAPI reports whether the API has claim uid, in any namespace,
+// managed or not. It reads the claims in pages, each within TAPI.
+func claimInAPI(ctx context.Context, kube kubernetes.Interface, uid string) (bool, error) {
+	opts := metav1.ListOptions{Limit: 500}
+	for {
+		lctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
+		l, err := kube.ResourceV1().ResourceClaims(metav1.NamespaceAll).List(lctx, opts)
+		cancel()
+		if err != nil {
+			return false, err
+		}
+		if slices.ContainsFunc(l.Items, func(c resourceapi.ResourceClaim) bool { return string(c.UID) == uid }) {
+			return true, nil
+		}
+		if l.Continue == "" {
+			return false, nil
+		}
+		opts.Continue = l.Continue
+	}
 }
 
 // holdRefusal says why clear-holder must not clear uid from block, or ""
