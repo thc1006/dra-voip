@@ -159,8 +159,11 @@ func TestAuditSeriesRefuses(t *testing.T) {
 		{"end-check.txt", "ok b", "FAIL b: x"},
 		{"SHA256SUMS", "attempt-2", "attempt-1"},
 		{"listen/verdict.json", `"PASS"`, `"FAIL"`},
+		{"listen/verdict.json", `"M17"`, `"M16"`},
+		{"listen/verdict.json", `"holds"`, `"fail"`},
 		{"also/NG04/SHA256SUMS", "attempt-2", "attempt-1"},
 		{"also/NG04/listen/verdict.json", `"PASS"`, `"FAIL"`},
+		{"also/NG04/listen/verdict.json", `"holds"`, `"fail"`},
 	} {
 		wantRefused(t, append(args, dirs...), filepath.Join(dirs[1], "M17", tc.name), tc.from, tc.to)
 	}
