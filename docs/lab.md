@@ -935,8 +935,12 @@ them are PASS. It prints no verdict if one of these files is missing, or if:
 - a summary, a `run.json` or a file that a `run.json` lists has changed;
 - the runs are of more than one commit;
 - a `verdict.json` has another case, observation or verdict than the `run.json` beside it;
+- a verdict does not follow from the observations beside it;
 - `SHA256SUMS` has another hash for a summary;
 - `end-revert.txt` is not empty, or `end-check.txt` has a check that failed.
+
+It does not read the captures and logs again. `test/e2e/g3/cmd/judge` does. That command replaces
+`verdict.json` when it is given `-overwrite`, so give it a copy of the evidence.
 
 ### The times of X04
 

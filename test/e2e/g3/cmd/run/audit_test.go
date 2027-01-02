@@ -18,7 +18,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -170,6 +172,56 @@ func TestAuditSeriesRefuses(t *testing.T) {
 	if code := run(t.Context(), append(args, dirs...), io.Discard, t.Output()); code != 0 {
 		t.Errorf("with the files back: exit status %d, want 0", code)
 	}
+}
+
+// wantNone wants no verdict from attempts 1 to 3 of M17 in dirs, and why
+// on stderr.
+func wantNone(t *testing.T, dirs []string, why string) {
+	t.Helper()
+	var out, diag strings.Builder
+	code := run(t.Context(), append([]string{"audit-series", "-series=2", "M17"}, dirs...), &out, &diag)
+	if code != 1 || out.Len() > 0 || !strings.Contains(diag.String(), why) {
+		t.Errorf("exit status %d, %q and %q, want 1, nothing and %q", code, out.String(), diag.String(), why)
+	}
+}
+
+// rewrite replaces from by to in the first of files in dir, and in each one
+// after it the hashes of those before, so that all the hashes are right.
+func rewrite(t *testing.T, dir, from, to string, files ...string) {
+	t.Helper()
+	pairs := []string{from, to}
+	for i, file := range files {
+		name := filepath.Join(dir, file)
+		b, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changed := strings.NewReplacer(pairs...).Replace(string(b))
+		if changed == string(b) {
+			t.Fatalf("%s has none of %q to change", name, pairs)
+		}
+		if err := os.WriteFile(name, []byte(changed), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			pairs = nil
+		}
+		pairs = append(pairs, fmt.Sprintf("%x", sha256.Sum256(b)), fmt.Sprintf("%x", sha256.Sum256([]byte(changed))))
+	}
+}
+
+// A verdict has to be that of verdict.json and of the observations, also
+// when all the hashes are right.
+func TestAuditSeriesJudges(t *testing.T) {
+	dirs := formalM17(t, oneHead, hold, hold)
+	dir := filepath.Join(dirs[0], "M17")
+	rewrite(t, dir, `"holds"`, `"fail"`, "listen/verdict.json")
+	rewrite(t, dir, `"holds"`, `"fail"`, "listen/run.json", "series-2-attempt-1.json", "SHA256SUMS")
+	wantNone(t, dirs, "does not follow")
+
+	dirs = formalM17(t, oneHead, hold, hold)
+	rewrite(t, filepath.Join(dirs[0], "M17"), `"value": "PASS"`, `"value": "PASS", "reasons": ["x"]`, "bound/run.json", "series-2-attempt-1.json", "SHA256SUMS")
+	wantNone(t, dirs, "verdict than run.json")
 }
 
 func TestAuditSeriesOneCommit(t *testing.T) {
