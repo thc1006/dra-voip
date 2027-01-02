@@ -48,7 +48,12 @@ The development host builds the lab tools and the images. It needs Linux on amd6
 1.27 as `go.mod` names it, GNU make, a C compiler with a static C library for the clock
 probes, podman for [hack/build-images.sh](../hack/build-images.sh), `jq`, and ssh and scp
 to the lab host. The clone must use SHA-256 object IDs, as the repository does: `make lab-tools`
-refuses any other commit ID.
+refuses any other commit ID. The commands for the development host run in the clone:
+
+```
+git clone https://github.com/thc1006/dra-voip.git
+cd dra-voip
+```
 
 On Debian 13 the packages are `git make gcc libc6-dev podman jq curl openssh-client`. Its
 `golang-go` is Go 1.24, so take Go from <https://go.dev/dl/>, unpack it into `/usr/local`
@@ -195,11 +200,24 @@ printf 'local stratum 10 distance 0\nallow 10.78.0.0/24\n' | sudo tee /etc/chron
 sudo systemctl restart chrony
 ```
 
-`kubectl` is at `https://dl.k8s.io/release/v1.38.0/bin/linux/amd64/kubectl`, with its SHA-256
-in `kubectl.sha256` beside it. [hack/fetch-helm.sh](../hack/fetch-helm.sh) downloads Helm
-v4.3.3 and v3.22.2 into `_output/helm/<version>/helm` of the clone; the D11-G1 run of
-2026-12-19 used v3.22.2. Put both tools on the lab host's `PATH`, for example in
-`/usr/local/bin`.
+The lab host also needs `kubectl` and `helm` on its `PATH`. Install `kubectl` there:
+
+```
+curl -fsSLO https://dl.k8s.io/release/v1.38.0/bin/linux/amd64/kubectl &&
+curl -fsSLO https://dl.k8s.io/release/v1.38.0/bin/linux/amd64/kubectl.sha256 &&
+echo "$(cat kubectl.sha256)  kubectl" | sha256sum -c &&
+sudo install -m 0755 kubectl /usr/local/bin/kubectl
+```
+
+[hack/fetch-helm.sh](../hack/fetch-helm.sh) downloads Helm v4.3.3 and v3.22.2 into
+`_output/helm/<version>/helm` of the clone. The D11-G1 run of 2026-12-19 used v3.22.2. On the
+development host:
+
+```
+hack/fetch-helm.sh
+scp _output/helm/v3.22.2/helm <lab-host>:helm
+ssh -t <lab-host> sudo install -m 0755 helm /usr/local/bin/helm
+```
 
 Two settings that labctl does not check stopped, or would have stopped, the lab on a lab
 host that is a hardened cloud VM:
@@ -799,7 +817,13 @@ loaded, as D11 does, the oracle file that [the G0b runs](#g0b-runs) copy to `dra
 and a plan: a file that you write before the first formal run, with each case and variant, its
 series and its attempts. Nothing checks what it says. The `run.json` of each formal call records
 its SHA-256, in `call/` for M01 and M20 and in `call-a/` and each `call-n<i>/` for M04, so keep it
-unchanged with the evidence. The blocks below share `$O` and `$F`, so run them in one shell.
+unchanged with the evidence. For example:
+
+```
+echo '{"series": 1, "attempts": [1, 2, 3], "cases": ["M01", "M20 port-block", "M20 stop-relay", "M04"]}' >plan.json
+```
+
+The blocks below share `$O` and `$F`, so run them in one shell.
 This is attempt 1 of series 1 of M01, on the lab host:
 
 ```
