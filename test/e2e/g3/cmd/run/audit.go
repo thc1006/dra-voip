@@ -221,9 +221,12 @@ func auditAttempt(c g3.Case, series, n int, purpose runjson.Purpose, dir string,
 }
 
 // sameRun says whether a and b are one run, judged for two cases: all but
-// the case and its judgment is the same.
+// the case, its judge's observations and the verdict is the same.
 func sameRun(a, b g1.VariantRun) bool {
-	a.CaseID, a.Observations, a.Verdict = b.CaseID, b.Observations, b.Verdict
+	judged := func(o g1.Observation) bool { return !strings.HasPrefix(o.Kind, "g3-") }
+	a.Observations = slices.DeleteFunc(slices.Clone(a.Observations), judged)
+	b.Observations = slices.DeleteFunc(slices.Clone(b.Observations), judged)
+	a.CaseID, a.Verdict = b.CaseID, b.Verdict
 	return reflect.DeepEqual(a, b)
 }
 

@@ -975,7 +975,8 @@ them are PASS. It prints no verdict if one of these files is missing, or if:
 - `plan.json` is not the plan of the attempt, or a run has another seed than it;
 - a `verdict.json` has another case, observation or verdict than the `run.json` beside it;
 - a verdict does not follow from the observations beside it;
-- a run in `also` is not the run of the same variant beside `also`;
+- a run in `also` is not the run of the same variant beside `also`, or has other observations of the
+  runner, whose names start with `g3-`;
 - `SHA256SUMS` has anything but the hash of the summary beside it and, outside `also`, then that
   of `end-check.txt`, which the runner adds only when `labctl revert` and `labctl check` both
   exited with 0;
