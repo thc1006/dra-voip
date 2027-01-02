@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io/fs"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/ids"
@@ -153,6 +154,40 @@ func TestAuthorizeOnIsolatingRow(t *testing.T) {
 		if open := tn.openIntents(t); len(open) != 0 {
 			t.Errorf("row %d: open intents %+v, want none", row, open)
 		}
+	}
+}
+
+// lastGet answers Get gets times, and then fails once.
+type lastGet struct {
+	reconcile.ExternalStore
+	gets int
+}
+
+func (a *lastGet) Get(ctx context.Context, name string) (*v1alpha1.EndpointOwnership, time.Time, error) {
+	if a.gets--; a.gets == -1 {
+		return nil, time.Time{}, errors.New("connection refused")
+	}
+	return a.ExternalStore.Get(ctx, name)
+}
+
+// A relay asks again for a start that was confirmed before. It commits only
+// once CheckOwner and the reconcile table have each read the record, and
+// stays open until then.
+func TestAuthorizeRecordUnread(t *testing.T) {
+	tn := newStartNode(t)
+	tn.authorizeUnanswered(t)
+	tn.confirmOpen(t)
+	api := tn.Reconcile.External
+	for gets := range 2 {
+		tn.Reconcile.External = &lastGet{api, gets}
+		r, b := tn.authorize(t), tn.block(t)
+		if open := tn.openIntents(t); r.Result != authority.Unavailable || b.State != "Prepared" || len(open) != 1 {
+			t.Errorf("after %d reads: reply %+v, block %s, open intents %+v; want Unavailable, Prepared and one", gets, r, b.State, open)
+		}
+	}
+	tn.Reconcile.External = api
+	if r, b := tn.authorize(t), tn.block(t); r.Result != authority.OK || b.State != "Starting" {
+		t.Errorf("record read: reply %+v, block %s; want OK and Starting", r, b.State)
 	}
 }
 
