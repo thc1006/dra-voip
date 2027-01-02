@@ -52,7 +52,7 @@ func auditPairs(args []string, stdout, stderr io.Writer) int {
 	seen, ids := map[string]pairAttempt{}, map[runjson.RunID]bool{}
 	var attempts, runs string
 	for _, dir := range evidence {
-		if err := addAttempt(c, filepath.Join(dir, c.ID), seen, ids, &attempts, &runs); err != nil {
+		if err := addAttempt(c, filepath.Join(dir, c.ID), seen, ids, &attempts, &runs, stderr); err != nil {
 			_, _ = fmt.Fprintf(stderr, "%s: %v\n", dir, err)
 			return 1
 		}
@@ -74,7 +74,7 @@ func auditPairs(args []string, stdout, stderr io.Writer) int {
 // addAttempt audits the attempt of c in dir and adds its rows to attempts and
 // runs. An attempt in seen may come again once, as its rerun, if it was INVALID.
 // No run may be in ids, those of the attempts before.
-func addAttempt(c g3.Case, dir string, seen map[string]pairAttempt, ids map[runjson.RunID]bool, attempts, runs *string) error {
+func addAttempt(c g3.Case, dir string, seen map[string]pairAttempt, ids map[runjson.RunID]bool, attempts, runs *string, stderr io.Writer) error {
 	var plan struct {
 		Series, Attempt int
 		Seed            runjson.Seed
@@ -82,7 +82,7 @@ func addAttempt(c g3.Case, dir string, seen map[string]pairAttempt, ids map[runj
 	if err := g2.ReadJSON(dir, "plan.json", &plan); err != nil {
 		return err
 	}
-	sums, err := auditAttempt(c, plan.Series, plan.Attempt, "formal", dir)
+	sums, err := auditAttempt(c, plan.Series, plan.Attempt, "formal", dir, stderr)
 	if err != nil {
 		return err
 	}

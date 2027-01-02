@@ -194,6 +194,42 @@ func TestAuditSeriesRefuses(t *testing.T) {
 	}
 }
 
+// Only a summary without a format may lack end-check.txt in SHA256SUMS.
+func TestAuditSeriesFormat(t *testing.T) {
+	const name, format = "series-2-attempt-1.json", "\"format\": 1,\n  "
+	dirs := formalM17(t, oneHead, hold, hold)
+	dir := filepath.Join(dirs[0], "M17")
+	sums, err := os.ReadFile(filepath.Join(dir, "SHA256SUMS"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := strings.SplitAfter(string(sums), "\n")[1]
+	args := append([]string{"audit-series", "-series=2", "M17"}, dirs...)
+	wantPass := func(what string, notes int) {
+		t.Helper()
+		var diag strings.Builder
+		if code := run(t.Context(), args, io.Discard, &diag); code != 0 || strings.Count(diag.String(), "no line of end-check.txt") != notes {
+			t.Errorf("%s: exit status %d and %q, want 0 and %d notes", what, code, diag.String(), notes)
+		}
+	}
+	wantPass("format 1", 0)
+	wantRefused(t, args, filepath.Join(dir, "SHA256SUMS"), check, "")
+	for _, f := range []string{"\"format\": 2,\n  ", "\"format\": 0,\n  "} {
+		rewrite(t, dir, format, f, name, "SHA256SUMS")
+		wantNone(t, dirs, "is not the summary of its runs")
+		rewrite(t, dir, f, format, name, "SHA256SUMS")
+	}
+
+	rewrite(t, dir, format, "", name, "SHA256SUMS")
+	rewrite(t, filepath.Join(dir, "also", "NG04"), format, "", name, "SHA256SUMS")
+	wantPass("no format", 0)
+	wantRefused(t, args, filepath.Join(dir, "SHA256SUMS"), check, strings.Repeat("0", 64)+check[64:])
+	rewrite(t, dir, check, "", "SHA256SUMS")
+	wantPass("no format and no end-check.txt in SHA256SUMS", 1)
+	wantRefused(t, args, filepath.Join(dir, "end-check.txt"), "ok b", "FAIL b: x")
+	wantRefused(t, args, filepath.Join(dir, "SHA256SUMS"), "", "x")
+}
+
 // wantNone wants no verdict from attempts 1 to 3 of M17 in dirs, and why
 // on stderr.
 func wantNone(t *testing.T, dirs []string, why string) {

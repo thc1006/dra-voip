@@ -56,7 +56,7 @@ func auditSeries(args []string, stdout, stderr io.Writer) int {
 	var ids []string
 	verdicts := map[string][]runjson.VerdictValue{}
 	for n, evidence := range fs.Args()[1:] {
-		sums, err := auditAttempt(c, *series, n+1, "formal", filepath.Join(evidence, c.ID))
+		sums, err := auditAttempt(c, *series, n+1, "formal", filepath.Join(evidence, c.ID), stderr)
 		if err != nil {
 			_, _ = fmt.Fprintf(stderr, "%s series %d attempt %d: %v\n", c.ID, *series, n+1, err)
 			return 1
@@ -111,7 +111,7 @@ func auditCheck(args []string, stdout, stderr io.Writer) int {
 	code := 0
 	for _, id := range ids {
 		c := cases[slices.IndexFunc(cases, func(c g3.Case) bool { return c.ID == id })].OnLab()
-		sums, err := auditAttempt(c, *series, *attempt, "check", filepath.Join(fs.Arg(1), id))
+		sums, err := auditAttempt(c, *series, *attempt, "check", filepath.Join(fs.Arg(1), id), stderr)
 		if err == nil {
 			err = oneBuild(c, runjson.Commit(*commit), fs.Args()[1:])
 		}
@@ -154,7 +154,7 @@ func labAtEnd(dir string) ([]byte, error) {
 // auditAttempt composes the summaries of attempt n of c in dir again, c's
 // first. Each has to be the one that is there, the files that the runs
 // list have to be as they were, and labAtEnd has to pass.
-func auditAttempt(c g3.Case, series, n int, purpose runjson.Purpose, dir string) ([]g1.Summary, error) {
+func auditAttempt(c g3.Case, series, n int, purpose runjson.Purpose, dir string, stderr io.Writer) ([]g1.Summary, error) {
 	a, err := newAttempt(c, nil, series, n, purpose, "lab")
 	if err != nil {
 		return nil, err
@@ -212,7 +212,7 @@ func auditAttempt(c g3.Case, series, n int, purpose runjson.Purpose, dir string)
 	}
 	var sums []g1.Summary
 	for i, a := range attempts {
-		s, err := auditSummary(a, dirs[i], check)
+		s, err := auditSummary(a, dirs[i], check, stderr)
 		check = nil // only the first has it
 		sums, errs = append(sums, s), append(errs, err)
 	}
@@ -229,8 +229,9 @@ func sameRun(a, b g1.VariantRun) bool {
 // auditSummary composes a's summary again from the runs in dir, each of
 // which has to have the judgment in its verdict.json, and the verdict
 // that follows from its observations. SHA256SUMS has to have the line of the
-// summary and then check.
-func auditSummary(a g1.Attempt, dir string, check []byte) (g1.Summary, error) {
+// summary and then check. If the summary has no format, check may be missing,
+// and stderr gets a note.
+func auditSummary(a g1.Attempt, dir string, check []byte, stderr io.Writer) (g1.Summary, error) {
 	var files []string
 	for _, v := range a.Variants {
 		var run g1.VariantRun
@@ -255,12 +256,19 @@ func auditSummary(a g1.Attempt, dir string, check []byte) (g1.Summary, error) {
 	if err != nil {
 		return s, err
 	}
-	want, err := json.MarshalIndent(s, "", "  ")
+	name := fmt.Sprintf("series-%d-attempt-%d.json", a.Series, a.Attempt)
+	got, err := os.ReadFile(filepath.Join(dir, name))
 	if err != nil {
 		return s, err
 	}
-	name := fmt.Sprintf("series-%d-attempt-%d.json", a.Series, a.Attempt)
-	got, err := os.ReadFile(filepath.Join(dir, name))
+	var stored struct{ Format int }
+	if err := json.Unmarshal(got, &stored); err != nil {
+		return s, fmt.Errorf("%s in %s: %w", name, dir, err)
+	}
+	if stored.Format == 0 {
+		s.Format = 0
+	}
+	want, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return s, err
 	}
@@ -268,6 +276,10 @@ func auditSummary(a g1.Attempt, dir string, check []byte) (g1.Summary, error) {
 		return s, fmt.Errorf("%s in %s is not the summary of its runs, which are %s %q", name, dir, s.Verdict, s.Reasons)
 	}
 	sums, err := os.ReadFile(filepath.Join(dir, "SHA256SUMS"))
+	if s.Format == 0 && check != nil && bytes.Equal(sums, sumLine(name, got)) {
+		_, _ = fmt.Fprintf(stderr, "note: SHA256SUMS in %s has no line of end-check.txt, so a cut end-check.txt is not noticed\n", dir)
+		return s, nil
+	}
 	if err == nil && !bytes.Equal(sums, append(sumLine(name, got), check...)) {
 		err = fmt.Errorf("SHA256SUMS in %s is not %q", dir, append(sumLine(name, got), check...))
 	}

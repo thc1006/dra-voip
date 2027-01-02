@@ -77,9 +77,15 @@ type Run struct {
 	SHA256 runjson.SHA256 `json:"-"`
 }
 
+// summaryFormat is the format of the summaries that Compose makes. With it,
+// the audit of a G3 attempt wants the line of end-check.txt in SHA256SUMS.
+const summaryFormat = 1
+
 // Summary is the series-<s>-attempt-<n>.json of an attempt. Only a
 // formal attempt's verdict counts toward its case.
 type Summary struct {
+	// Format is 0 in a summary that does not give one.
+	Format      int                  `json:"format,omitempty"`
 	CaseID      string               `json:"caseID"`
 	Series      int                  `json:"series"`
 	PlanSHA256  runjson.SHA256       `json:"planSHA256"`
@@ -215,7 +221,7 @@ func reason(item, format string, args ...any) runjson.Reason {
 // a's runs make it INVALID over a FAIL, kept as a reason; a run that does
 // not record what it ran on is void.
 func Compose(a Attempt, runs []Run) Summary {
-	s := Summary{CaseID: a.CaseID, Series: a.Series, PlanSHA256: a.PlanSHA256, Attempt: a.Attempt,
+	s := Summary{Format: summaryFormat, CaseID: a.CaseID, Series: a.Series, PlanSHA256: a.PlanSHA256, Attempt: a.Attempt,
 		Role: a.Role, Purpose: a.Purpose, Environment: a.Environment, Timings: a.Timings}
 	var splice, fail, void, blocked []runjson.Reason
 	groups := map[string][]Run{}
