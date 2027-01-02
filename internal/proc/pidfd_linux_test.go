@@ -73,6 +73,30 @@ func TestPeerPidfdSocketpair(t *testing.T) {
 	}
 }
 
+func TestPeerPidfdFails(t *testing.T) {
+	cmd := exec.Command("true")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pidfd, err := PidfdOpen(cmd.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+	old := peerPidfd
+	t.Cleanup(func() { peerPidfd = old })
+	peerPidfd = func(int) (int, error) { return pidfd, nil }
+	a, _ := socketpair(t)
+	if fd, pid, err := PeerPidfd(a); !errors.Is(err, errGone) {
+		t.Errorf("exited peer: pidfd %d, pid %d, %v", fd, pid, err)
+	}
+	peerPidfd = old
+	_ = a.Close()
+	if fd, pid, err := PeerPidfd(a); !errors.Is(err, net.ErrClosed) {
+		t.Errorf("closed connection: pidfd %d, pid %d, %v", fd, pid, err)
+	}
+}
+
 func TestNetNSModeBothPaths(t *testing.T) {
 	self, err := SelfNetNS()
 	if err != nil {
@@ -101,6 +125,13 @@ func TestNetNSModeBothPaths(t *testing.T) {
 		if m := ProbeNetNSMode(); m != NetNSProc {
 			t.Errorf("ioctl failing with %v: mode %v", errno, m)
 		}
+		if in, err := InHostNetNS(pidfd, pid, NetNSIoctl, self); !errors.Is(err, errno) || in {
+			t.Errorf("ioctl failing with %v: in %t, %v", errno, in, err)
+		}
+	}
+	netnsFD = unix.Dup
+	if m := ProbeNetNSMode(); m != NetNSIoctl {
+		t.Errorf("ioctl that works: mode %v", m)
 	}
 }
 

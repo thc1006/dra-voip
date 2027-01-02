@@ -19,6 +19,7 @@ package proc
 import (
 	"bytes"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"runtime"
@@ -62,6 +63,44 @@ func TestCheckCallerRejects(t *testing.T) {
 	}
 	_, err = CheckCaller(pidfd, pid, uidKind, m, self, fixedCgroup(kindCgroup(uidKind)))
 	wantFailure(t, err, FailNSpid)
+}
+
+func TestCheckCallerUnreadable(t *testing.T) {
+	self, err := SelfNetNS()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for readErr, want := range map[error]CheckFailure{
+		unix.EACCES:    FailCgroup,
+		unix.ESRCH:     FailGone,
+		fs.ErrNotExist: FailGone,
+	} {
+		_, err := CheckCaller(selfPidfd(t), os.Getpid(), uidKind, NetNSProc, self, func(int) (string, error) { return "", readErr })
+		wantFailure(t, err, want)
+		if !errors.Is(err, readErr) {
+			t.Errorf("cgroup read failing with %v: %v", readErr, err)
+		}
+	}
+
+	// The process exits after its cgroup was read.
+	cmd := exec.Command("sleep", "20")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pidfd, err := PidfdOpen(cmd.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(pidfd) }()
+	_, err = CheckCaller(pidfd, cmd.Process.Pid, uidKind, NetNSProc, self, func(int) (string, error) {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return kindCgroup(uidKind), nil
+	})
+	wantFailure(t, err, FailGone)
+	// Its PID may name another process by then.
+	_, err = CheckCaller(pidfd, os.Getpid(), uidKind, NetNSProc, self, fixedCgroup(kindCgroup(uidKind)))
+	wantFailure(t, err, FailGone)
 }
 
 // newPIDNS starts sleep as PID 1 of a new PID namespace in a new user
