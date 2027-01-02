@@ -36,13 +36,23 @@ type stamp struct {
 	Boottime int64  `json:"boottime"`
 }
 
+// driver is a running dra-voip-node container on the node. RestartCount is
+// how often its Pod started the container again.
+type driver struct {
+	PodUID       string `json:"podUID"`
+	ContainerID  string `json:"containerID"`
+	ImageID      string `json:"imageID"`
+	RestartCount int32  `json:"restartCount"`
+}
+
 // sample is one read of the cluster. Sets were read after Start and before
 // End, and the rest before Start.
 type sample struct {
-	Start  stamp                     `json:"start"`
-	End    stamp                     `json:"end"`
-	Epochs v1alpha1.RelayEpochList   `json:"epochs"`
-	Sets   v1alpha1.SetAuthorityList `json:"sets"`
+	Start   stamp                     `json:"start"`
+	End     stamp                     `json:"end"`
+	Drivers []driver                  `json:"drivers"`
+	Epochs  v1alpha1.RelayEpochList   `json:"epochs"`
+	Sets    v1alpha1.SetAuthorityList `json:"sets"`
 }
 
 // candidate reports whether e's relay was a candidate in Kamailio, as the

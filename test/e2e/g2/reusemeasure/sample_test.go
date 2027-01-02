@@ -58,7 +58,7 @@ func testSamples(t *testing.T) string {
 		{60, []v1alpha1.RelayEpoch{epoch("old", "Ended"), epoch("next", "Serving")}, set("next", false)},
 		{70, []v1alpha1.RelayEpoch{epoch("old", "Ended"), epoch("next", "Registrable")}, set("next", true)},
 	} {
-		if err := enc.Encode(sample{Start: stamp{"boot", s.at * sec}, End: stamp{"boot", (s.at + 1) * sec},
+		if err := enc.Encode(sample{Start: stamp{"boot", s.at * sec}, End: stamp{"boot", (s.at + 1) * sec}, Drivers: []driver{{"p1", "c1", "img", 0}},
 			Epochs: v1alpha1.RelayEpochList{Items: s.epochs}, Sets: v1alpha1.SetAuthorityList{Items: []v1alpha1.SetAuthority{s.set}}}); err != nil {
 			t.Fatal(err)
 		}

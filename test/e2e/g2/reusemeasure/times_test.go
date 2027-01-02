@@ -97,6 +97,10 @@ func runFiles(t *testing.T, restart string) map[string]string {
 	for i, log := range logs {
 		files[fmt.Sprintf("node-%d.log", i)] = log
 	}
+	if restart != "" {
+		lines := strings.SplitAfter(files["samples.jsonl"], "\n")
+		files["samples.jsonl"] = lines[0] + strings.ReplaceAll(lines[1]+lines[2], `"c1"`, `"c2"`)
+	}
 	return files
 }
 
@@ -113,7 +117,7 @@ func TestRead(t *testing.T) {
 		}
 		want := map[string]bounds{"cleaningToCooling": known(14 * sec),
 			"coolingToAvailable": known(30 * sec), "availableToAuthorized": known(3 * sec), "availableToCandidate": {10 * sec, 21 * sec}}
-		if !maps.Equal(r.Intervals, want) || r.OldClaim != "old" || r.NextClaim != "next" || r.Restarts != restarts {
+		if !maps.Equal(r.Intervals, want) || r.OldClaim != "old" || r.NextClaim != "next" || r.ImageID != "img" || r.Restarts != restarts {
 			t.Errorf("restart %q: %+v, want intervals %v", restart, r, want)
 		}
 	}
@@ -139,6 +143,9 @@ func TestReadRefuses(t *testing.T) {
 		{"restart while draining", "Draining", "node-1.log", ``, ``, "outside Cleaning and Cooling"},
 		{"two restarts", "Cleaning Cooling", "node-1.log", ``, ``, "stopped 2 times and started 2 times"},
 		{"start before the stop", "Cooling", "node-1.log", `"boottime":20500000000,"realtime":10205`, `"boottime":20100000000,"realtime":10201`, "outside Cleaning and Cooling"},
+		{"another image", "", "samples.jsonl", `"img"`, `"img2"`, "sample 3 has dra-voip-node of image"},
+		{"container started again", "", "samples.jsonl", `"restartCount":0`, `"restartCount":1`, "sample 3 has dra-voip-node started again 1 times"},
+		{"container not in the log", "", "samples.jsonl", `"c1"`, `"c2"`, "2 containers"},
 		{"no target", "", "target.json", `{`, ``, "target.json"},
 	} {
 		files := runFiles(t, c.restart)

@@ -37,6 +37,7 @@ type result struct {
 	NextClaim string            `json:"nextClaim"`
 	Begin     int64             `json:"begin"`
 	End       int64             `json:"end"`
+	ImageID   string            `json:"imageID"`
 	Restarts  int               `json:"restarts"`
 	Intervals map[string]bounds `json:"intervalsNS"`
 }
@@ -63,6 +64,24 @@ func read(dir string) (result, error) {
 	}
 	if r.Intervals, r.Restarts, err = r.times(s, nodeLog); err != nil {
 		return r, err
+	}
+	containers := map[string]bool{}
+	for i, s := range samples {
+		for _, d := range s.Drivers {
+			if r.ImageID == "" {
+				r.ImageID = d.ImageID
+			}
+			if d.ImageID != r.ImageID || d.ImageID == "" {
+				return r, fmt.Errorf("sample %d has dra-voip-node of image %q, not %q", i+1, d.ImageID, r.ImageID)
+			}
+			if d.RestartCount != 0 {
+				return r, fmt.Errorf("sample %d has dra-voip-node started again %d times in its Pod", i+1, d.RestartCount)
+			}
+			containers[d.ContainerID] = true
+		}
+	}
+	if len(containers) != r.Restarts+1 {
+		return r, fmt.Errorf("%d containers of dra-voip-node in the samples, but %d restarts in its log", len(containers), r.Restarts)
 	}
 	return r, nil
 }
