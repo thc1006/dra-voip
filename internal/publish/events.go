@@ -114,8 +114,9 @@ func (e *NodeEvents) create(ctx context.Context, key string, ev *corev1.Event) b
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.sent[key] = time.Now()
+	// Dropped or replaced in the meantime, it does not count as the last one.
 	if e.unsent[key] == ev {
+		e.sent[key] = time.Now()
 		delete(e.unsent, key)
 	}
 	return true
