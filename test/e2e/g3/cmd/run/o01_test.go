@@ -34,8 +34,10 @@ import (
 
 // o01Kubectl answers for a cluster where relay-w gets worker-a once it is
 // uncordoned or has a new block, worker-a boots again once it is asked to,
-// and b1 leaves the slice once it is retired. Kamailio's Pod is on worker-a and,
-// once deleted, waits for the uncordon, and i2 follows its incarnation i1 then.
+// and b1 leaves the slice once it is retired. The first list of a node's blocks
+// after a drain of its relays has one that cools, and calls gets "cooled NODE"
+// at the next. Kamailio's Pod is on worker-a and, once deleted, waits for the
+// uncordon; its incarnation is i2, no longer i1, from the third read after that.
 // Once voip-controller is scaled to 0, b1 is the only block, and it cools once
 // relay-1 is deleted.
 const o01Kubectl = `did() { grep -q "$1" "$LAB_STATE/calls"; }
@@ -43,10 +45,11 @@ pod() { echo '{"metadata": {"name": "relay-w"}, "spec": {'$1'}, "status": {"cond
 alone() { did "replicas=0"; }
 ended() { did "kubectl delete pod -n voip-ns1 relay-1"; }
 retired() { grep -q "dra-voip-plan retire" "$LAB_STATE/calls"; }
+since() { sed "1,/$1/d" "$LAB_STATE/calls" | grep -c "$2"; } # the calls $2 after $1
 record='{"metadata": {"name": "rec-a"}, "spec": {"owners": [{"nodeName": "worker-a"}], "blocks": [{"name": "b1", "advertisedIP": "10.77.0.11", "mediaFirst": 20000, "mediaLast": 20255, "retired": true, "kamailioSetID": 1}, {"name": "b3", "kamailioSetID": 2}]}, "status": {"retiredBlocks": [{"name": "b1"}]}}'
 cooling='{"name": "b1", "taints": [{"key": "dra.voip/state", "value": "Cooling"}]}'
 phase=Ended; if alone && ! ended; then phase=Registrable; fi
-inc=i1; if did "kubectl uncordon"; then inc=i2; fi
+inc=i1; if did "kubectl uncordon" && [ "$(since "kubectl uncordon" "get controlterm kamailio-0")" -gt 2 ]; then inc=i2; fi
 case "$*" in
 *resourceslices*--watch*) echo '{"type": "ADDED", "object": {"spec": {"devices": [{"name": "b1"}]}}}'
   if alone; then until ended; do sleep 0.1; done; echo '{"type": "MODIFIED", "object": {"spec": {"devices": ['"$cooling"']}}}'; fi
@@ -65,7 +68,7 @@ case "$*" in
 *"get pod -n kamailio kam-1 --ignore-not-found"*) ;;
 *"get -n kamailio pods -l"*) w='"nodeName": "worker-a"'; if did "delete pod -n kamailio kam-1" && ! did "kubectl uncordon"; then w=; fi
   echo '{"kind": "List", "items": ['"$(pod "$w" | sed 's/"relay-w"/"kam-1", "uid": "k1"/')"']}' ;;
-*"get controlterm kamailio-0"*) echo "$inc" ;;
+*"get controlterm kamailio-0"*) echo "$inc"; [ "$inc" = i1 ] || echo "read i2" >>"$LAB_STATE/calls" ;;
 *"get controlterms -o json") echo '{"kind": "List", "items": [{"metadata": {"name": "kamailio-0"}, "status": {"admission": "Open", "admissionReason": "2 of 2 sets are applied in incarnation '$inc'", "fenceAck": {"incarnation": "'$inc'"}}}]}' ;;
 *"pod relay-2"*"-o jsonpath={.status.resourceClaimStatuses"*) echo claim-2 ;;
 *"resourceclaim -o json claim-2") echo '{"metadata": {"uid": "u2"}}' ;;
@@ -86,7 +89,10 @@ case "$*" in
 *"get relayepochs -o json") k='"registered": true, "token": "'$inc'"'; ! alone || k=
   echo '{"kind": "List", "items": [{"metadata": {"name": "re-1", "uid": "e1"}, "spec": {"node": "worker-a", "claimUID": "u1", "setID": 1, "block": "b1"}, "status": {"node": {"phase": "'$phase'"}, "kamailio": {'"$k"'}}},
   {"metadata": {"name": "re-2"}, "spec": {"node": "worker-b", "claimUID": "u2", "setID": 3}, "status": {"node": {"phase": "Ended"}, "kamailio": {"registered": true, "token": "'$inc'"}}}]}' ;;
-*resourceslices*) if did "add-block"; then echo '{"items": [{"spec": {"driver": "dra.voip", "devices": [{"name": "b3"}]}}]}'; elif retired; then echo '{"items": []}'; elif alone && ended; then echo '{"items": [{"spec": {"driver": "dra.voip", "devices": ['"$cooling"']}}]}'; else
+*resourceslices*) n=$*; n=${n##*spec.nodeName=}; n=${n%% *}; lists=0
+  if did "drain -node $n"; then lists=$(since "drain -node $n" "get resourceslices .*$n"); fi
+  [ "$lists" != 2 ] || echo "cooled $n" >>"$LAB_STATE/calls"
+  if [ "$lists" = 1 ]; then echo '{"items": [{"spec": {"driver": "dra.voip", "devices": ['"$cooling"']}}]}'; elif did "add-block"; then echo '{"items": [{"spec": {"driver": "dra.voip", "devices": [{"name": "b3"}]}}]}'; elif retired; then echo '{"items": []}'; elif alone && ended; then echo '{"items": [{"spec": {"driver": "dra.voip", "devices": ['"$cooling"']}}]}'; else
   echo '{"items": [{"spec": {"driver": "dra.voip", "devices": [{"name": "b1"}, {"name": "b2"}]}}]}'; fi ;;
 *"get pods -A --field-selector"*) r=; if alone && ! ended; then r='{"metadata": {"namespace": "voip-ns1", "name": "relay-1"}, "spec": {"resourceClaims": [{"resourceClaimTemplateName": "relay-endpoint"}]}}'; fi
   echo '{"items": ['"$r"']}' ;;
@@ -235,8 +241,8 @@ func TestO01LabDriver(t *testing.T) {
 			}
 			if variant == "kamailio" {
 				want = []string{"nftrules -node worker-b -access 10.77.0.11", "dravoip@10.78.0.12 -- sudo nft -f -", "nftrules -node worker-a -access 10.77.0.11", "dravoip@10.78.0.11 -- sudo nft -f -",
-					"/call -kamailio 10.77.0.11 ", "kubectl cordon worker-a", "dra-voip-plan drain -node worker-a", "kubectl cordon worker-b", "dra-voip-plan drain -node worker-b",
-					"delete pod -n kamailio kam-1", "kubectl drain worker-a --ignore-daemonsets", "delete relaydrain rd-1", "kubectl uncordon worker-a", "get controlterms",
+					"/call -kamailio 10.77.0.11 ", "kubectl cordon worker-a", "dra-voip-plan drain -node worker-a", "cooled worker-a",
+					"kubectl cordon worker-b", "dra-voip-plan drain -node worker-b", "cooled worker-b", "delete pod -n kamailio kam-1", "kubectl drain worker-a --ignore-daemonsets", "delete relaydrain rd-1", "kubectl uncordon worker-a", "read i2", "get controlterms",
 					"/call-after -kamailio 10.77.0.11 ", "delete relaydrain rd-2", "kubectl uncordon worker-b"}
 				for f, want := range map[string]string{"kamailio-pods.txt": "k1 k2 whole\n", "kamailio-pods/k1.log": "log of k1\n"} {
 					if b, err := os.ReadFile(filepath.Join(out, f)); string(b) != want {
