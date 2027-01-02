@@ -172,7 +172,7 @@ if [[ -n $kubevoip ]]; then
     podman save --format oci-archive -o "$S/images-kubevoip/${n%:*}.oci.tar" "localhost/dra-voip/$n"
     podman untag "localhost/dra-voip/$n" "localhost/dra-voip/$n"
   done
-  "$(hack/fetch-helm.sh)/v4.3.3/helm" pull "$kv_chart" --version "$kv_version" --destination "$S/kubevoip"
+  "$(hack/fetch-helm.sh -bin)" pull "$kv_chart" --version "$kv_version" --destination "$S/kubevoip"
   curl -fsSL --proto '=https' --retry 3 -o "$S/kubevoip/metallb-native.yaml" "$metallb_url"
   printf '%s  %s\n' "$kv_sha256" "$S/kubevoip/kubevoip-$kv_version.tgz" "$metallb_sha256" "$S/kubevoip/metallb-native.yaml" | sha256sum --quiet -c
 fi

@@ -403,7 +403,7 @@ cluster_up() {
 # own.
 install_chart() {
   step "the chart"
-  helm=$("$root/hack/fetch-helm.sh")/v4.3.3/helm
+  helm=$("$root/hack/fetch-helm.sh" -bin)
   "${kubectl[@]}" create namespace "$ns"
   "${kubectl[@]}" create namespace "$ns2"
   "$helm" install dra-voip "${chart:-$root/deployments/helm/dra-voip}" --kubeconfig "$out/cluster/kubeconfig" \

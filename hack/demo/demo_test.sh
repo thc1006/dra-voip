@@ -73,9 +73,9 @@ for i; do
   echo "{\"image\": \"localhost/dra-voip/$i:t\", \"imageID\": \"id1\", \"upstream\": {\"commit\": \"c1\"}}" >"${0%/hack/*}/_output/images/$i.json"
 done'
   fake "$r" hack/kind/nft.sh ''
-  fake "$r" hack/fetch-helm.sh 'echo "${0%/hack/*}/bin"'
-  mkdir -p "$r/bin/v4.3.3"
-  fake "$r/bin/v4.3.3" helm ''
+  fake "$r" hack/fetch-helm.sh 'echo "${0%/hack/*}/bin/helm"'
+  mkdir -p "$r/bin"
+  fake "$r/bin" helm ''
 }
 
 mkdir -p "$tmp/bin"
