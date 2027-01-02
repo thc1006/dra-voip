@@ -93,11 +93,13 @@ func (fakeRelays) UpdateStatus(_ context.Context, rl *v1alpha1.Relay) (*v1alpha1
 func (fakeRelays) IsWatchListSemanticsUnSupported() bool { return true }
 
 // keptRelays is one Relay whose status keeps what is written to it. It
-// records how many Pods the relay had aborted when a write stopped it.
+// records how many Pods the relay had aborted when a write stopped it, and
+// calls onStop then.
 type keptRelays struct {
 	mu      sync.Mutex
 	relay   v1alpha1.Relay
 	stopped int
+	onStop  func()
 }
 
 func (k *keptRelays) List(context.Context, string, metav1.ListOptions) (*v1alpha1.RelayList, error) {
@@ -116,6 +118,7 @@ func (k *keptRelays) UpdateStatus(_ context.Context, rl *v1alpha1.Relay) (*v1alp
 	k.relay.Status = *rl.Status.DeepCopy()
 	if c := meta.FindStatusCondition(rl.Status.Conditions, v1alpha1.RelayStopped); c != nil && c.Reason == "StartAborted" && k.stopped == 0 {
 		k.stopped = len(rl.Status.AbortedPodUIDs)
+		k.onStop()
 	}
 	return rl, nil
 }
@@ -291,7 +294,8 @@ func TestMainWaitsForRelays(t *testing.T) {
 func TestMainPassesStartDeadline(t *testing.T) {
 	for flag, want := range map[string]int{"--relay-max-starts=1": 1, "": 3} {
 		c := &stopClient{ctx: make(chan context.Context, 1), creates: make(chan struct{})}
-		relays := &keptRelays{relay: v1alpha1.Relay{ObjectMeta: metav1.ObjectMeta{Name: "relay-1", Namespace: "voip-ns1"}}}
+		stop := sync.OnceFunc(func() { close(c.creates) })
+		relays := &keptRelays{relay: v1alpha1.Relay{ObjectMeta: metav1.ObjectMeta{Name: "relay-1", Namespace: "voip-ns1"}}, onStop: stop}
 		kc := connect(t, &clients{c: c, relays: relays})
 		kc.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
 			p := a.(k8stesting.CreateAction).GetObject().(*corev1.Pod).DeepCopy()
@@ -299,16 +303,7 @@ func TestMainPassesStartDeadline(t *testing.T) {
 			p.UID, p.Spec.NodeName, p.Status.Phase = uuid.NewUUID(), "worker", corev1.PodPending
 			return true, p, kc.Tracker().Create(a.GetResource(), p, a.GetNamespace())
 		})
-		stop := sync.OnceFunc(func() { close(c.creates) })
-		kc.PrependReactor("delete", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
-			relays.mu.Lock()
-			defer relays.mu.Unlock()
-			if relays.stopped > 0 {
-				stop()
-			}
-			return false, nil, nil
-		})
-		// Without the deadline no report deletes a Pod.
+		// Without the deadline no report stops the relay.
 		timer := time.AfterFunc(20*time.Second, stop)
 		args := []string{"--witness-source=none", "--managed-namespaces=voip-ns1", "--relay-image=r", "--rtpengine-image=e", "--relay-rules=h",
 			"--relay-start-deadline=1ns"}
