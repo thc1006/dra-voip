@@ -85,9 +85,8 @@ unregistered relay and the steps for Kamailio's Pod of
 `40c02eefa74690a68ac78fb9c5f71e9c1d56462fbec0fbe11c9ca695bbba8795` for its steps on taking a
 namespace out of `managedNamespaces` and on waiting for the DaemonSet's rollout, and at
 `2c1546c47d7cd35328da66c749fcb1944235e09be6b60919dcf926a2b7617713` for
-[Clearing a claim](#clearing-a-claim-that-kubelet-never-unprepares);
-[#2954](https://github.com/thc1006/dra-voip/issues/2954) asks for a lab run of each
-procedure as written. [Transferring an address](#transferring-an-address-to-a-new-machine)
+[Clearing a claim](#clearing-a-claim-that-kubelet-never-unprepares).
+[Transferring an address](#transferring-an-address-to-a-new-machine)
 was followed in the lab too, at
 `4e183fbe9b90a5ddfc9c989a0db6cd9736e8dd1a330ea6814a95473186744e29`
 ([docs/baselines/g3.md](baselines/g3.md#the-transfer-as-the-guide-has-it)).
