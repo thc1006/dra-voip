@@ -62,7 +62,11 @@ func read(dir string) (result, error) {
 	if err != nil {
 		return r, err
 	}
-	if r.Intervals, r.Restarts, err = r.times(s, nodeLog); err != nil {
+	relayLog, err := readLogs(dir, "relay.log")
+	if err != nil {
+		return r, err
+	}
+	if r.Intervals, r.Restarts, err = r.times(s, nodeLog, relayLog); err != nil {
 		return r, err
 	}
 	containers := map[string]bool{}
