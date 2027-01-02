@@ -28,10 +28,10 @@
 # 224.0.0.0/3, which holds multicast groups, the broadcast address and masks
 # such as 255.255.255.0, or an IPv6 address in 2000::/3 outside the
 # documentation ranges 2001:db8::/32 and 3fff::/20. Strings count in any case,
-# and empty values are skipped. When USER is unset or empty, the name of the
-# user ID that runs the check takes its place. Text files are read by line and
-# binary ones, such as pcap and WAV files, as raw bytes; sbom.txt files, lists
-# of packages and versions, get only the string checks.
+# and empty values are skipped. When USER or HOME is unset or empty, the name
+# or the home of the user ID that runs the check takes its place. Text files
+# are read by line and binary ones, such as pcap and WAV files, as raw bytes;
+# sbom.txt files, lists of packages and versions, get only the string checks.
 #
 # An IPv4 address counts unless what is next to it makes it part of a word, a
 # longer number or a version: a letter, digit, _, . or - before it, or a
@@ -71,7 +71,7 @@
 # Prints the file and line of each hit, the number of hits in a binary file or
 # the number of names that are hits, never the text, and exits 1 if there is
 # one, or if a file is a symlink, is unreadable or cannot be listed. Exits 2
-# when a tool it needs is missing.
+# when a tool it needs is missing or hostname -s fails.
 
 set -o errexit -o nounset -o pipefail
 
@@ -80,7 +80,10 @@ if (($# != 1)) || [[ ! -d $1 ]]; then
   exit 2
 fi
 # Without some of these, hits would go unreported.
-for t in awk cut file find grep hostname tr wc; do
+tools=(awk cut file find grep hostname tr wc)
+if [[ -z ${USER:-} ]]; then tools+=(id); fi
+if [[ -z ${HOME:-} ]]; then tools+=(id getent); fi
+for t in "${tools[@]}"; do
   if ! command -v "$t" >/dev/null; then
     echo "$0: $t not found" >&2
     exit 2
@@ -91,12 +94,16 @@ patterns=()
 add() {
   if [[ -n $1 && $1 != / ]]; then patterns+=(-e "$1"); fi
 }
+if ! short=$(hostname -s 2>/dev/null); then
+  echo "$0: hostname -s failed" >&2
+  exit 2
+fi
 hosts=
-for h in "$(hostname -s 2>/dev/null)" "$(hostname -f 2>/dev/null)"; do
+for h in "$short" "$(hostname -f 2>/dev/null)"; do
   # What a host with no name of its own calls itself.
   if [[ -n $h && $h != localhost && $h != localhost.* ]]; then hosts+=$h$'\n'; fi
 done
-add "${HOME:-}"
+add "${HOME:-$(getent passwd "$(id -u)" | cut -d: -f6)}"
 add /home/
 while IFS= read -r p; do add "$p"; done <<<"${MASK_PATTERNS:-}"
 # An environment may leave USER unset; the user ID then gives the name.

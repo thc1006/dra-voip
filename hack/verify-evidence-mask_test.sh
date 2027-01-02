@@ -18,8 +18,8 @@
 #
 # Runs hack/verify-evidence-mask.sh on evidence directories, most of one file
 # each, with HOME, USER and a fake hostname fixed so that no detail of this
-# host matters, and with file or hostname missing from PATH. Set VERBOSE=1 to
-# print passing checks too.
+# host matters, and with a tool that it needs missing from PATH. Set VERBOSE=1
+# to print passing checks too.
 
 set -o errexit -o nounset -o pipefail
 
@@ -31,6 +31,7 @@ fails=0 passes=0
 mkdir "$tmp/bin"
 cat >"$tmp/bin/hostname" <<'FAKE'
 #!/usr/bin/env bash
+[[ $1 != "${FAKE_HOSTNAME_FAILS:-}" ]] || exit 1
 case $1 in
   -s) echo "${FAKE_SHORT-evhost}" ;;
   -f) echo "${FAKE_FULL-evhost.lab.example}" ;;
@@ -40,12 +41,20 @@ chmod +x "$tmp/bin/hostname"
 
 cat >"$tmp/bin/id" <<'FAKE'
 #!/usr/bin/env bash
+if [[ $1 == -u ]]; then echo 4242 && exit; fi
 [[ $1 == -un ]] || exit 1
 # A user ID with no name prints its number and fails.
 if [[ -n ${FAKE_NO_NAME:-} ]]; then echo 4242 && exit 1; fi
 echo evid
 FAKE
 chmod +x "$tmp/bin/id"
+
+cat >"$tmp/bin/getent" <<'FAKE'
+#!/usr/bin/env bash
+[[ "$*" == "passwd 4242" && -z ${FAKE_NO_NAME:-} ]] || exit 2
+echo evid:x:4242:4242::/srv/evhome:/bin/sh
+FAKE
+chmod +x "$tmp/bin/getent"
 
 # check NAME DIR WANT NAMED [VAR=VALUE]...: runs the check on DIR, which must
 # exit WANT and, unless NAMED is empty, name NAMED on stderr.
@@ -136,6 +145,8 @@ scan "user variable" 1 env.txt 'USER=runner' USER=runner HOME=/home/runner
 scan "empty user and hostname" 0 run.json '{"role": "ci-runner"}' USER= FAKE_SHORT= FAKE_FULL=
 scan "user ID's name when USER is empty" 1 g0run.log 'started by evid' USER=
 scan "user ID with no name" 0 g0run.log 'call took 4242 ms' USER= FAKE_NO_NAME=1
+scan "user ID's home when HOME is empty" 1 g0run.log 'cwd /srv/evhome/dra-voip' HOME=
+scan "user ID with no home" 0 g0run.log 'call took 4242 ms' HOME= FAKE_NO_NAME=1
 scan "user in json" 1 run.json '{"operator": "evuser"}'
 scan "user in id" 1 id.txt 'uid=1000(evuser) gid=1000(evuser)'
 scan "user in sshd log" 1 auth.log 'Accepted publickey for evuser from 10.0.0.5 port 22'
@@ -378,17 +389,19 @@ scan "awk fails on a binary file" 1 a.log 'clean\0' PATH="$tmp/fail:$tmp/bin:$PA
 # bash 5.2 can return -1 from a wait for a process substitution that exited 0.
 scan "wait loses a status" 0 a.log 'clean' 'BASH_FUNC_wait%%=() { return 255; }'
 
-# PATH holds only what the check needs, without file or without hostname.
+# PATH holds only what the check needs, without one TOOL [VAR=VALUE]....
 d=$(mktemp -d "$tmp/ev.XXXXXX")
 printf 'clean\n' >"$d/a.log"
-for tool in file hostname; do
-  mkdir "$tmp/no-$tool"
-  for t in bash awk cut find grep tr wc file; do
-    if [[ $t != "$tool" ]]; then ln -s "$(command -v "$t")" "$tmp/no-$tool/$t"; fi
-  done
-  if [[ $tool != hostname ]]; then ln -s "$tmp/bin/hostname" "$tmp/no-$tool/hostname"; fi
-  check "no $tool" "$d" 2 "$tool" PATH="$tmp/no-$tool"
+for c in file hostname "id USER=" "id HOME=" "getent HOME="; do
+  read -ra c <<<"$c"
+  only=$(mktemp -d "$tmp/only.XXXXXX")
+  for t in bash awk cut file find grep mktemp rm tr wc; do ln -s "$(command -v "$t")" "$only/$t"; done
+  for t in hostname id getent; do ln -s "$tmp/bin/$t" "$only/$t"; done
+  rm "$only/${c[0]}"
+  check "no ${c[*]}" "$d" 2 "${c[0]} not found" PATH="$only" "${c[@]:1}"
 done
+check "hostname -s fails" "$d" 2 "hostname -s failed" FAKE_HOSTNAME_FAILS=-s
+check "no full hostname" "$d" 0 "" FAKE_HOSTNAME_FAILS=-f
 
 if ((fails)); then
   echo "verify-evidence-mask_test: $fails of $((fails + passes)) checks failed" >&2
