@@ -31,6 +31,20 @@ type KernelState struct {
 	BootID  string `json:"bootID"`
 }
 
+// CheckTHPDefrag returns an error unless the lab host whose root is fsys sets
+// transparent hugepage defrag to defer or never. With any other value a VM's
+// page fault can wait for memory compaction.
+func CheckTHPDefrag(fsys fs.FS) error {
+	b, err := fs.ReadFile(fsys, "sys/kernel/mm/transparent_hugepage/defrag")
+	if err != nil {
+		return err
+	}
+	if v := strings.TrimSpace(string(b)); !strings.Contains(v, "[defer]") && !strings.Contains(v, "[never]") {
+		return fmt.Errorf("/sys/kernel/mm/transparent_hugepage/defrag is %q, want [defer] or [never]", v)
+	}
+	return nil
+}
+
 // ReadKernelState reads the taint mask, the release (what uname -r prints)
 // and the boot ID from fsys, a machine's root.
 func ReadKernelState(fsys fs.FS) (KernelState, error) {

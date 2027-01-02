@@ -151,12 +151,13 @@ hold; its message names the item.
   needs 6.25 GiB more while worker-c runs. When the lab host is itself a VM, its hypervisor
   needs room for all of the VM's memory: a lab host VM that was partly swapped out stopped
   with the kernel panic `Host injected async #PF in kernel mode` during `up`.
-- Transparent hugepage `defrag` at `defer` or `never` (`precondition/thp-defrag`). QEMU asks
-  the kernel to back a VM's memory with huge pages. At `madvise`, the kernel's default, and
-  at `always` and `defer+madvise`, a fault on that memory can make the VM's CPU wait while
-  the kernel compacts memory for one. With `defer` the kernel compacts in the background;
-  with `never` the fault starts no compaction. On one lab host at `madvise`, UAs stopped
-  sending for over 100 ms in KubeVoIP runs of the case B02, and attempts were INVALID;
+- Transparent hugepage `defrag` at `defer` or `never` (`precondition/thp-defrag`), which
+  each G0b run checks again, as a reboot of the lab host can undo it. QEMU asks the kernel
+  to back a VM's memory with huge pages. At `madvise`, the kernel's default, and at `always`
+  and `defer+madvise`, a fault on that memory can make the VM's CPU wait while the kernel
+  compacts memory for one. With `defer` the kernel compacts in the background; with `never`
+  the fault starts no compaction. On one lab host at `madvise`, UAs stopped sending for over
+  100 ms in KubeVoIP runs of the case B02, and attempts were INVALID;
   [docs/baselines/g3.md](baselines/g3.md#b02) has the numbers.
 - CPUs that no other load takes. A G0b run fails with `maintenance/steal-time` when steal
   takes 10% or more of the lab host's CPU time in any second of it. On a bare-metal lab host

@@ -37,7 +37,7 @@ const ConvergenceGate = "chrony-convergence"
 var GateNames = []string{
 	"lab-build", "needs-revert", "lab-snapshot-state", "clean-start", "monitor-ready",
 	"bridge-netfilter", "lab-table", "lab-table-counter", "lab-table-clean", "libvirt-tables", "libvirt-rules", "mgmt-route", "media-path",
-	"ip-forward", "kernel-taint", "kernel-release", "libvirt-version", "host-memory",
+	"ip-forward", "thp-defrag", "kernel-taint", "kernel-release", "libvirt-version", "host-memory",
 	"boot-files", "clocksource", ConvergenceGate, "epsilon-rel", "probe-coverage", "netem", "image-id",
 }
 

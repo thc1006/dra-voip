@@ -353,10 +353,8 @@ func checkHost(ctx context.Context, e Env, hs lab.HostState, raw HostRaw) []stri
 	if hs.IPv4Forward != 1 {
 		bad("ip-forward", "net.ipv4.ip_forward is %d; libvirt sets it to 1 when it starts lab-mgmt, a host-wide change the operator must decide on, and labctl does not make it", hs.IPv4Forward)
 	}
-	// With any other value a VM's page fault can wait for memory compaction.
-	defrag, err := fs.ReadFile(hostRoot, "sys/kernel/mm/transparent_hugepage/defrag")
-	if v := strings.TrimSpace(string(defrag)); !strings.Contains(v, "[defer]") && !strings.Contains(v, "[never]") {
-		bad("thp-defrag", "/sys/kernel/mm/transparent_hugepage/defrag is %q, want [defer] or [never] (%v)", v, err)
+	if err := lab.CheckTHPDefrag(hostRoot); err != nil {
+		bad("thp-defrag", "%v", err)
 	}
 	if src, _, err := e.Exec(ctx, []string{"chronyc", "-c", "sources"}, nil); err != nil {
 		bad("chrony", "chronyc sources: %v", err)
