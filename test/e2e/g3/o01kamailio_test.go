@@ -138,6 +138,7 @@ func TestO01Kamailio(t *testing.T) {
 		{"no incarnation", map[string]string{"controlterms.json": edit("controlterms.json", "i2", "")}, results{"o01-relays": "void"}},
 		{"Kamailio closed", map[string]string{"controlterms.json": edit("controlterms.json", "Open", "Closed")}, results{"o01-relays": "fail"}},
 		{"Kamailio closed, relay-2b's claim cut", map[string]string{"controlterms.json": edit("controlterms.json", "Open", "ClosedUnconfirmed"), "claim-2b.json": cut}, results{"o01-relays": "fail"}},
+		{"Kamailio closed, the RelayEpochs cut", map[string]string{"controlterms.json": edit("controlterms.json", "Open", "Closed"), "relayepochs.json": cut}, results{"o01-relays": "fail"}},
 		{"Kamailio not read", map[string]string{"controlterms.json": edit("controlterms.json", "Open", "Unknown")}, results{"o01-relays": "void"}},
 		{"no admission", map[string]string{"controlterms.json": edit("controlterms.json", "Open", "")}, results{"o01-relays": "void"}},
 		{"no RelayEpochs", map[string]string{"relayepochs.json": "-"}, results{"o01-relays": "void"}},

@@ -136,9 +136,6 @@ func newRelays(dir string) g1.Observation {
 	var epochs v1alpha1.RelayEpochList
 	var terms v1alpha1.ControlTermList
 	var fails, voids []string
-	if err := readList(filepath.Join(dir, "relayepochs.json"), &epochs); err != nil {
-		return g1.NewObservation("o01-relays", nil, []string{err.Error()})
-	}
 	err := readList(filepath.Join(dir, "controlterms.json"), &terms)
 	var term v1alpha1.ControlTermStatus
 	for _, t := range terms.Items {
@@ -156,6 +153,9 @@ func newRelays(dir string) g1.Observation {
 		fails = append(fails, fmt.Sprintf("Kamailio is %s: %s", term.Admission, term.AdmissionReason))
 	default:
 		voids = append(voids, fmt.Sprintf("the ControlTerm kamailio-0 has the admission %q", term.Admission))
+	}
+	if err := readList(filepath.Join(dir, "relayepochs.json"), &epochs); err != nil {
+		return g1.NewObservation("o01-relays", fails, append(voids, err.Error()))
 	}
 	for node, file := range o01Workers {
 		var claim resourceapi.ResourceClaim
