@@ -20,34 +20,30 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"os"
 	"path/filepath"
 	"slices"
 
-	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
-	"github.com/thc1006/dra-voip/test/media/ngstream"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// RolledBackJudgments are g2.Judgments of r, the formal run of M19's or
-// NG15's dtls in call, with path-rollback.
-func RolledBackJudgments(dir, call string, r runjson.Run) ([]runjson.Judgment, []runjson.File, error) {
+// RestoredJudgments are g2.Judgments of r, the formal run of M19's or
+// NG15's dtls in call, with path-restore.
+func RestoredJudgments(dir, call string, r runjson.Run) ([]runjson.Judgment, []runjson.File, error) {
 	js, files, err := g2.Judgments(dir, call, r.Start, r.End)
 	if err != nil {
 		return nil, nil, err
 	}
-	o, relay := readRefused(dir, call, r)
 	r.Files = slices.Concat(r.Files, files)
-	return append(js, g2.Observed(o, "path", r, "bridge-pcap", "g2-relayepoch", runjson.ID("g2-"+relay+"-log"))), files, nil
+	return append(js, g2.Observed(readRefused(dir, call, r), "path", r, "bridge-pcap")), files, nil
 }
 
-// readRefused is refusedOnce of the run r in call, and the call's relay.
-func readRefused(dir, call string, r runjson.Run) (g1.Observation, string) {
+// readRefused is refusedOnce of the run r in call.
+func readRefused(dir, call string, r runjson.Run) g1.Observation {
 	var t topology.Topology
 	err := g2.ReadJSON(call, "topology.json", &t)
 	udps, _, rerr := capture.ReadUDP(filepath.Join(call, "capture", "bridge.pcap"))
@@ -57,24 +53,21 @@ func readRefused(dir, call string, r runjson.Run) (g1.Observation, string) {
 		relay, offer, err = g0a.ChosenRelay(udps, t, g2.PathCall)
 	}
 	if err != nil {
-		return g1.NewObservation("path-rollback", nil, []string{g0a.MaskText(dir, err.Error())}), relay.Name
+		return g1.NewObservation("path-restore", nil, []string{g0a.MaskText(dir, err.Error())})
 	}
-	// Without the epoch or the log RelayLog voids what has not failed.
-	var re v1alpha1.RelayEpoch
-	_ = g2.ReadJSON(dir, "relayepoch.json", &re)
-	log, _ := os.ReadFile(filepath.Join(dir, "summary", "relay-"+relay.Name+".log"))
 	// A pause of the media is no loss of the capture here.
 	whole := slices.ContainsFunc(r.CaptureHealth, func(h runjson.CaptureHealth) bool {
 		return h.Capture == "bridge" && h.Ready.OK && h.Stop.OK && h.Drops.OK
 	})
-	return refusedOnce(udps, t, relay, offer["call-id"], re.Spec.Epoch, RelayLog{Log: string(log)}, whole), relay.Name
+	return refusedOnce(udps, t, relay, offer["call-id"], whole)
 }
 
 // refusedOnce judges that ua-b refused the one re-INVITE of call id and ua-a
-// got the refusal, and as M19 that the relay rolled its offer back and that
-// Kamailio restored nothing. What udps, the bridge capture, lacks fails only
-// if it is whole, and a call without a re-INVITE is void.
-func refusedOnce(udps []capture.UDP, t topology.Topology, relay topology.Relay, id, epoch string, log RelayLog, whole bool) g1.Observation {
+// got the refusal, and as M13 that Kamailio restored the call's first exchange,
+// which the relay took, and asked for no rollback. What udps, the bridge
+// capture, lacks fails only if it is whole, and a call without a re-INVITE
+// is void.
+func refusedOnce(udps []capture.UDP, t topology.Topology, relay topology.Relay, id string, whole bool) g1.Observation {
 	lines := func(ua string) []SIPLine {
 		return Run{Topology: t, Bridge: udps, A: UA{Name: ua}}.onBridge(id)
 	}
@@ -103,21 +96,21 @@ func refusedOnce(udps []capture.UDP, t topology.Topology, relay topology.Relay, 
 	kam, gate := t.Kamailio.IP, netip.AddrPortFrom(relay.IP, relay.NGPort)
 	reqs, err := requests(udps, kam, gate, id)
 	rollbacks, _ := requests(udps, kam, gate, rollbackCall+id)
-	reqs = append(reqs, rollbacks...)
-	slices.SortStableFunc(reqs, func(x, y ngstream.Message) int { return x.At.Compare(y.At) })
-	ng, lacks, _ := rolledBack(reqs, id, cs, nil)
-	logged, unlogged, voids, _ := log.rollbacks(id, epoch, cs, "1")
-	fails, missing = slices.Concat(fails, ng, logged), append(missing, lacks...)
-	if len(voids) > 0 {
-		voids = append(voids, unlogged...)
-	} else {
-		fails = append(fails, unlogged...)
+	ng, lacks, _ := restored(reqs, id, cs, nil)
+	replies, unanswered := restoreReplies(reqs, nil, udps, gate)
+	fails, missing = slices.Concat(fails, ng, replies), slices.Concat(missing, lacks, unanswered)
+	if len(rollbacks) > 0 {
+		fails = append(fails, "Kamailio asked the relay for a rollback")
+	}
+	var voids []string
+	if len(cs) == 0 {
+		voids = append(voids, "no re-INVITE of ua-a is known")
 	}
 	if err != nil {
 		voids = append(voids, "the bridge capture: "+err.Error())
 	}
 	if err != nil || !whole {
-		return g1.NewObservation("path-rollback", fails, append(voids, missing...))
+		return g1.NewObservation("path-restore", fails, append(voids, missing...))
 	}
-	return g1.NewObservation("path-rollback", append(fails, missing...), voids)
+	return g1.NewObservation("path-restore", append(fails, missing...), voids)
 }
