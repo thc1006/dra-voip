@@ -26,6 +26,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/inject"
 )
 
 // reply is n packets of a reply, the first at start ms after the answer.
@@ -236,5 +239,35 @@ func TestTalkOtherSSRC(t *testing.T) {
 	loud := c.rep.interruptions()
 	if len(loud) != 2 || len(loud[0]) != 3 || len(loud[1]) != 3 || loud[1][0].SSRC == loud[0][0].SSRC {
 		t.Errorf("interruptions %+v, want two of three packets from two SSRCs", loud)
+	}
+}
+
+func TestArrived(t *testing.T) {
+	gateway, relay := netip.MustParseAddrPort("192.0.2.22:4000"), netip.MustParseAddrPort("192.0.2.11:20000")
+	first, second := interruption(110, 7), interruption(910, 8)
+	to := func(dst netip.AddrPort, packets ...sent) (udps []capture.UDP) {
+		for _, p := range packets {
+			udps = append(udps, capture.UDP{Dst: dst, Payload: inject.Packet(false, p.Seq, 0, p.SSRC, make([]byte, inject.Samples))})
+		}
+		return udps
+	}
+	other := interruption(910, 7)
+	for _, tc := range []struct {
+		name string
+		sent []sent
+		udps []capture.UDP
+		ok   bool
+	}{
+		{"all", slices.Concat(first, second), to(gateway, slices.Concat(first, second)...), true},
+		{"only its loud packets", slices.Concat(first, second), to(gateway, second[:3]...), true},
+		{"one packet lost", slices.Concat(first, second), to(gateway, second[0], second[2], second[3]), false},
+		{"only to the relay", slices.Concat(first, second), to(relay, slices.Concat(first, second)...), false},
+		{"with another SSRC", slices.Concat(first, second), to(gateway, slices.Concat(first, other)...), false},
+		{"an empty capture", slices.Concat(first, second), nil, false},
+		{"no second interruption", first, to(gateway, first...), false},
+	} {
+		if err := (&report{Sent: tc.sent}).arrived(tc.udps, gateway); (err == nil) != tc.ok {
+			t.Errorf("%s: arrived() = %v, want ok %v", tc.name, err, tc.ok)
+		}
 	}
 }
