@@ -113,9 +113,10 @@ the run in hand. `study.json` names the blocks that count, also if a run failed.
 
 The report counts from the samples. It has the sessions that got a reply in
 time, those that were rejected, those that `-reserve` refused (`time_short`) and
-those that were late. Its intervals take the block as the unit, as the sessions
-of one run depend on each other. Blocks that are not balanced get no interval,
-unless you ask with `--unbalanced`.
+those that were late. It compares each setting with every one before it in the
+table. The intervals take the block as the unit, as the sessions of one run
+depend on each other. Blocks that are not balanced give no comparison, unless
+you ask with `--unbalanced`.
 
 The slots and the delays are in the trial, also over HTTP, where the worker
 only echoes the turn. So the studies compare settings of the endpoint and do
