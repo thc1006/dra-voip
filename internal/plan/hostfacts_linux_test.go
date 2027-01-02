@@ -287,6 +287,9 @@ func TestPodSecurityDefault(t *testing.T) {
 			map[string]string{"etc/ac.yaml": head + "- name: PodSecurity\n  path: ps.yaml\n", "etc/ps.yaml": "defaults: {enforce: restricted}\n"}, "restricted", false},
 		{"no default", "kube-apiserver\x00--admission-control-config-file=/etc/ac.yaml\x00",
 			map[string]string{"etc/ac.yaml": head + "- name: PodSecurity\n  configuration: {defaults: {warn: baseline}}\n"}, "privileged", false},
+		{"two entries", "kube-apiserver\x00--admission-control-config-file=/etc/ac.yaml\x00",
+			map[string]string{"etc/ac.yaml": head + "- name: PodSecurity\n  configuration: {defaults: {warn: baseline}}\n" +
+				"- name: PodSecurity\n  configuration: {defaults: {enforce: baseline}}\n"}, "privileged", false},
 		{"no PodSecurity", "kube-apiserver\x00--admission-control-config-file=/etc/ac.yaml\x00", map[string]string{"etc/ac.yaml": head}, "privileged", false},
 		{"plugin off", "kube-apiserver\x00--admission-control-config-file=/etc/ac.yaml\x00--disable-admission-plugins=DefaultStorageClass,PodSecurity\x00",
 			map[string]string{"etc/ac.yaml": inline}, "privileged", false},

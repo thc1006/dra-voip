@@ -18,6 +18,7 @@ package plan
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/csv"
 	"errors"
@@ -422,9 +423,8 @@ func enforceDefault(root, config string, start time.Time) (string, error) {
 				return "", err
 			}
 		}
-		if ps.Defaults.Enforce != "" {
-			return ps.Defaults.Enforce, nil
-		}
+		// kube-apiserver takes only the first entry of a plugin.
+		return cmp.Or(ps.Defaults.Enforce, "privileged"), nil
 	}
 	return "privileged", nil
 }
