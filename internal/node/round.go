@@ -27,6 +27,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
@@ -81,7 +82,8 @@ func (n *Node) reconcileRound(ctx context.Context) error {
 // state.db, and keeps whether the record is another machine's for the
 // publication. A record the API server does not have is nil. Available
 // blocks are published Frozen unless the table ran and neither freezes
-// the record nor isolates its blocks.
+// the record nor isolates its blocks, and one that the record does not
+// list is noted for it.
 func (n *Node) judge(ctx context.Context) (eo *v1alpha1.EndpointOwnership, e reconcile.External, l reconcile.Local, d reconcile.Decision, err error) {
 	defer func() { n.frozen.Store(err != nil || frozen(d) || isolation(d) != 0) }()
 	gctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
@@ -96,7 +98,18 @@ func (n *Node) judge(ctx context.Context) (eo *v1alpha1.EndpointOwnership, e rec
 	} else if e, err = external(eo); err != nil {
 		return nil, e, l, d, err
 	}
-	if err := n.Ledger.view(func(tx *ledgerTx) (err error) { l, d, err = n.evaluate(tx, e); return err }); err != nil {
+	err = n.Ledger.view(func(tx *ledgerTx) (err error) {
+		if l, d, err = n.evaluate(tx, e); err != nil || gone {
+			return err
+		}
+		blocks, err := tx.tx.Blocks(n.Record)
+		// A Retired block is not published, and a note of it at each
+		// check could keep RetireBlocks from dropping the others.
+		blocks = slices.DeleteFunc(blocks, func(b state.NamedBlock) bool { return b.State == "Retired" })
+		n.withhold(notListed(eo, blocks)...)
+		return err
+	})
+	if err != nil {
 		return nil, e, l, d, err
 	}
 	n.notMine.Store(d.Row == 3)

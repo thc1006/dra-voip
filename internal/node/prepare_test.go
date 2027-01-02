@@ -393,6 +393,40 @@ func TestPrepareUnlistedPublishesFrozen(t *testing.T) {
 	}
 }
 
+// A full publication has a block that the record does not list Frozen as
+// soon as the record is checked, before RetireBlocks compares the list.
+func TestPublishUnlistedBeforeRetireBlocks(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		check func(*testing.T, *testNode, *publication)
+		want  string // the taint of testBlock
+	}{
+		{"Prepare", func(t *testing.T, tn *testNode, pb *publication) {
+			tn.publishTainted = func(context.Context, string) error { pb.republish(t, tn); return nil }
+			tn.mustPrepare(t)
+		}, "Prepared"},
+		{"round", func(t *testing.T, tn *testNode, pb *publication) {
+			if err := tn.reconcileRound(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			tn.api.getErrs = 1
+			if err := tn.RetireBlocks(t.Context()); err == nil {
+				t.Fatal("RetireBlocks read the record")
+			}
+			pb.republish(t, tn)
+		}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tn, pb, other, taints := publishAvailable(t)
+			tn.unlist(other)
+			c.check(t, tn, pb)
+			if want := (taintsPlugin{testBlock: c.want, other: "Frozen"}); !maps.Equal(taints, want) {
+				t.Errorf("published taints %v, want %v", taints, want)
+			}
+		})
+	}
+}
+
 // A Prepare whose kubelet gives up while the grant commits fails with its
 // block published Prepared. The other block keeps its taint.
 func TestFailedPreparePublishesTaint(t *testing.T) {

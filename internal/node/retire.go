@@ -76,10 +76,8 @@ func (n *Node) RetireBlocks(ctx context.Context) error {
 			states = append(states, "Available", "Cooling")
 		}
 		all, err := tx.tx.Blocks(n.Record)
+		unlisted = notListed(eo, all)
 		for _, b := range all {
-			if !listed(eo, b.Name) {
-				unlisted = append(unlisted, b.Name)
-			}
 			if !retires(eo, b.Name) {
 				if b.Untrusted && (b.State == "Available" || b.State == "Cooling") {
 					back = append(back, b)
@@ -113,6 +111,17 @@ func (n *Node) RetireBlocks(ctx context.Context) error {
 		err = errors.Join(err, n.quarantine(ctx, b.Name, b.State, isolated[9]))
 	}
 	return err
+}
+
+// notListed are the names of the stored blocks that eo does not list.
+func notListed(eo *v1alpha1.EndpointOwnership, stored []state.NamedBlock) []string {
+	var out []string
+	for _, b := range stored {
+		if !listed(eo, b.Name) {
+			out = append(out, b.Name)
+		}
+	}
+	return out
 }
 
 // withhold has blocks, which the record does not list, published Frozen

@@ -160,6 +160,7 @@ func (n *Node) entries(tx *ledgerTx, onHost func(netip.Addr) bool) (out, absent,
 // blockFrozen reports whether block is published Frozen while it is
 // Available, by the last reads of the record.
 func (n *Node) blockFrozen(block string) bool {
+	// First: judge withholds blocks before it clears frozen.
 	if n.frozen.Load() {
 		return true
 	}

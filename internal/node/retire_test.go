@@ -330,6 +330,28 @@ func TestRetireBlocksAddsToNoted(t *testing.T) {
 	}
 }
 
+// RetireBlocks drops the note of a block that is listed again, also while a
+// check runs on a record with a Retired block.
+func TestRetireBlocksBesideCheck(t *testing.T) {
+	tn, other := startTwo(t)
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		return tx.ChangeBlock(testRecord, other, func(b *state.BlockRecord) error { b.State, b.RetiredFrom = "Retired", "Available"; return nil })
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tn.unlist(other)
+	tn.withhold(testBlock)
+	tn.api.onGet = func() {
+		if _, _, _, _, err := tn.judge(t.Context()); err != nil {
+			t.Error(err)
+		}
+	}
+	if err := tn.RetireBlocks(t.Context()); err != nil || tn.blockFrozen(testBlock) {
+		t.Errorf("RetireBlocks: %v, block frozen %t; want it not frozen", err, tn.blockFrozen(testBlock))
+	}
+}
+
 // Blocks noted at once are all kept, and one that the record does not list
 // stays noted while RetireBlocks runs next to other notes.
 func TestWithholdAtOnce(t *testing.T) {
