@@ -79,8 +79,12 @@ func TestG2CallRecord(t *testing.T) {
 	if ep := got["ep"]; regexp.MustCompile(`^1:claim-1:ep-1:[0-9]+\.[0-9]+:record-call$`).MatchString(ep) {
 		want["ep"] = ep
 	}
+	// The INVITE's Via branch without tm's branch number.
+	if vb := got["vb"]; regexp.MustCompile(`^z9hG4bK[0-9a-f]+\.[0-9a-f]+$`).MatchString(vb) {
+		want["vb"] = vb
+	}
 	if !maps.Equal(got, want) {
-		t.Errorf("record of the call: %v, want %v, the caller's udp:127.0.0.1 address as ca and an ep with a nonce", got, want)
+		t.Errorf("record of the call: %v, want %v, the caller's udp:127.0.0.1 address as ca, an ep with a nonce and a vb", got, want)
 	}
 
 	_, m := k.request("INVITE again", func(me string) string {
@@ -363,7 +367,8 @@ func TestG2PortZeroOwnBye(t *testing.T) {
 }
 
 // A callee known by its IP alone may answer from another port of it once
-// its call was ended: the 2xx confirms the call, and its BYE settles it.
+// its call was ended: the 2xx confirms the call, and its BYE settles it. One
+// from another IP does not count, though it has the INVITE's Via.
 func TestG2PortZeroLateAnswer(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startCfg(t, kamailio.G2, uaList+"2 127.0.0.2 32 0\n", b.sock(1))
@@ -375,11 +380,13 @@ func TestG2PortZeroLateAnswer(t *testing.T) {
 	callee.next(t, "CANCEL ")
 	k.endDialog(id)
 	caller.next(t, "SIP/2.0 480")
-	other.reply(inv, "200 OK", answerSDP)
+	newRawUA(t).reply(inv, "200 OK", answerSDP)
 	k.dropped(id)
-	if rec := k.record(id); rec["cf"] == "" {
-		t.Errorf("record after a 200 from the callee's other port: %v, want cf", rec)
+	if rec := k.record(id); rec["cf"] != "" {
+		t.Errorf("record after a 200 from another IP: %v, want no cf", rec)
 	}
+	other.reply(inv, "200 OK", answerSDP)
+	k.recordWith(id, "cf")
 	k.calleeEnds(other.c, inv.b, id)
 }
 

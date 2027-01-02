@@ -1325,13 +1325,21 @@ func TestG2NoTransactionFailureRecordsNothing(t *testing.T) {
 }
 
 // A dropped 2xx with SDP that matches no INVITE transaction does not
-// confirm the call, so the callee's failure then ends it. One of a Call-ID
-// with no call leaves nothing in ans.
+// confirm the call, so the callee's failure then ends it, with either kind of
+// line for the callee in the UA list. One of a Call-ID with no call leaves
+// nothing in ans.
 func TestG2NoTransaction2xxRecordsNothing(t *testing.T) {
+	t.Run("port line", func(t *testing.T) { noTransaction2xx(t, uaList, newRawUA(t)) })
+	t.Run("IP line", func(t *testing.T) {
+		noTransaction2xx(t, uaList+"2 127.0.0.2 32 0\n", newRawUAOn(t, net.IPv4(127, 0, 0, 2)))
+	})
+}
+
+func noTransaction2xx(t *testing.T, list string, callee *rawUA) {
 	b := newNGBackend(t, false)
-	k := startG2(t, b.sock(1))
+	k := startCfg(t, kamailio.G2, list, b.sock(1))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
-	caller, callee := newUA(t, "", ""), newRawUA(t)
+	caller, stray := newUA(t, "", ""), newRawUAOn(t, callee.c.LocalAddr().(*net.UDPAddr).IP)
 	inv := ringing(t, k, "no-trans-2xx", caller, callee)
 	m := topVia.FindSubmatch(inv.b)
 	if m == nil {
@@ -1339,7 +1347,7 @@ func TestG2NoTransaction2xxRecordsNothing(t *testing.T) {
 	}
 	other := rawMsg{bytes.Replace(inv.b, m[1], []byte("z9hG4bK-none"), 1), inv.from}
 	for _, call := range []string{"no-trans-2xx", "no-such-call"} {
-		newRawUA(t).reply(rawMsg{bytes.ReplaceAll(other.b, []byte("no-trans-2xx"), []byte(call)), other.from}, "200 OK", answerSDP)
+		stray.reply(rawMsg{bytes.ReplaceAll(other.b, []byte("no-trans-2xx"), []byte(call)), other.from}, "200 OK", answerSDP)
 		if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DROP 2xx-no-transaction ci="+call+"\n", 10*time.Second); err != nil {
 			t.Fatalf("%v\nKamailio logged:\n%s", err, k.logLines("G2-"))
 		}
