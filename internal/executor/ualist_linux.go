@@ -30,6 +30,9 @@ import (
 // uaRetry is the least time that Kamailio wants between two reloads.
 const uaRetry = 5 * time.Second
 
+// uaLate is how long reloads may fail before a Warning says so.
+const uaLate = time.Minute
+
 // uaRefused is the fault of a reload whose list Kamailio refuses.
 const uaRefused = "Reload failed."
 
@@ -39,13 +42,16 @@ type uaList struct {
 	noted       bool      // whether an Event told of that
 	tried       time.Time // the last reload
 	err         error     // of that reload
-	warned      string    // the content that the last Warning was about
+	warned      string    // the content that the last Warning of a refusal was about
+	failing     time.Time // the first failure since the list was last loaded
+	late        bool      // whether a Warning told of that
 }
 
 // ReloadUAs has Kamailio load the file UAList again when this incarnation
 // has not loaded its content yet. Kamailio keeps the list it had when it
 // refuses the file: a Warning Event says so, once for each change to such a
-// file, and the reload is tried again.
+// file, and the reload is tried again. Other failures give one Warning once
+// they have lasted for uaLate.
 func (e *Executor) ReloadUAs(ctx context.Context) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -54,11 +60,10 @@ func (e *Executor) ReloadUAs(ctx context.Context) error {
 	}
 	b, err := os.ReadFile(e.UAList)
 	if err != nil {
-		return fmt.Errorf("UA list: %w", err)
+		return e.warnLate(ctx, fmt.Errorf("UA list: %w", err))
 	}
 	list := string(b)
 	if e.uas.inc == e.readInc && e.uas.loaded == list {
-		e.uas.warned = ""
 		return e.noteUAs(ctx)
 	}
 	if e.uas.tried.IsZero() {
@@ -70,14 +75,14 @@ func (e *Executor) ReloadUAs(ctx context.Context) error {
 	_, err = e.ctl.Call(ctx, "permissions.addressReload")
 	e.uas.tried, e.uas.err = time.Now(), nil
 	if err == nil {
-		e.uas.inc, e.uas.loaded, e.uas.warned, e.uas.noted = e.readInc, list, "", false
+		e.uas.inc, e.uas.loaded, e.uas.noted = e.readInc, list, false
 		return e.noteUAs(ctx)
 	}
 	e.uas.err = fmt.Errorf("UA list not loaded: %w", err)
 	if f, ok := errors.AsType[*binrpc.Fault](err); !ok || f.Code != 500 || f.Message != uaRefused {
 		// The reply is lost or another reload came first: Kamailio may have either list.
 		e.uas.inc = ""
-		return e.uas.err
+		return e.warnLate(ctx, e.uas.err)
 	}
 	if e.uas.warned == list {
 		return e.uas.err
@@ -90,8 +95,27 @@ func (e *Executor) ReloadUAs(ctx context.Context) error {
 	return e.uas.err
 }
 
-// noteUAs creates the Event of the last reload, unless it did.
+// warnLate creates one Warning Event once the list could not be loaded for
+// uaLate, and returns err, the last failure.
+func (e *Executor) warnLate(ctx context.Context, err error) error {
+	if e.uas.failing.IsZero() {
+		e.uas.failing = time.Now()
+	}
+	if e.uas.late || time.Since(e.uas.failing) < uaLate {
+		return err
+	}
+	if werr := e.kube.Warn(ctx, "UAListNotLoaded", fmt.Sprintf("the UA list could not be loaded for %s; Kamailio may still have an older one, "+
+		"so an address removed since may still count: %v", uaLate, err)); werr != nil {
+		return errors.Join(err, werr)
+	}
+	e.uas.late = true
+	return err
+}
+
+// noteUAs forgets the failures before the last reload and creates its Event,
+// unless it did.
 func (e *Executor) noteUAs(ctx context.Context) error {
+	e.uas.warned, e.uas.failing, e.uas.late = "", time.Time{}, false
 	if e.uas.noted {
 		return nil
 	}

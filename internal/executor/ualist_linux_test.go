@@ -143,6 +143,53 @@ func TestReloadUAsFails(t *testing.T) {
 	}
 }
 
+// A list that cannot be loaded for a minute, for another reason than a
+// refusal, gives one Warning with that reason, and another after the next load.
+func TestReloadUAsLate(t *testing.T) {
+	const method = "permissions.addressReload"
+	for name, tc := range map[string]struct {
+		err  error
+		file string // what the file's path ends in meanwhile
+		want string
+	}{
+		"ongoing reload": {err: &binrpc.Fault{Code: 500, Message: "ongoing reload"}, want: "ongoing reload"},
+		"other code":     {err: &binrpc.Fault{Code: 400, Message: uaRefused}, want: "fault 400"},
+		"no reply":       {err: errors.New("ctl: i/o timeout"), want: "i/o timeout"},
+		"no file":        {file: ".gone", want: "no such file"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e, ctl, api, _ := uaLister(t)
+				list := e.UAList
+				e.readInc, e.uas.tried = "tok-1", time.Now().Add(-uaRetry)
+				for round := range 2 {
+					ctl.fail[method], e.UAList = tc.err, list+tc.file
+					for s := range 120 {
+						if err := e.ReloadUAs(t.Context()); err == nil {
+							t.Fatalf("%d s: no error", s)
+						}
+						if want := round + s/60; len(api.warnings) != want {
+							t.Fatalf("%d s: warnings %q, want %d", s, api.messages, want)
+						}
+						time.Sleep(time.Second)
+					}
+					if m := api.messages[round]; api.warnings[round] != "UAListNotLoaded" || !strings.Contains(m, tc.want) || strings.Contains(m, "refused") {
+						t.Errorf("Warning %s %q, want UAListNotLoaded with %q and no refusal", api.warnings[round], m, tc.want)
+					}
+					delete(ctl.fail, method)
+					e.UAList = list
+					time.Sleep(uaRetry)
+					if err := e.ReloadUAs(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+					e.uas.inc = "" // the list has to be loaded again
+					time.Sleep(uaRetry)
+				}
+			})
+		})
+	}
+}
+
 // An Event that could not be created is tried again, without a reload.
 func TestReloadUAsEventAgain(t *testing.T) {
 	e, ctl, api, _ := uaLister(t)
