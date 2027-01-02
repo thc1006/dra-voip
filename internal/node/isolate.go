@@ -185,11 +185,13 @@ func (n *Node) isolate(ctx context.Context, eo *v1alpha1.EndpointOwnership, bloc
 // ensure creates the record, of the incarnation of eo's last owner, if
 // state.db does not hold it. A record of another incarnation that acked no
 // generation takes that owner's, and its open intents are abandoned, unless
-// the archive has that incarnation or a later one. While no generation is
-// acked, each owner's retired Claim UIDs are stored too.
+// the archive has that incarnation or a later one, or that owner is older
+// and did not initialize the record. While no generation is acked, each
+// owner's retired Claim UIDs are stored too.
 func (n *Node) ensure(tx *ledgerTx, eo *v1alpha1.EndpointOwnership) error {
 	inc := uint64(eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation)
 	g, ok, err := tx.gen()
+	older := len(eo.Spec.Owners) > 1 && uint64(eo.Status.WriterIncarnation) < inc && inc < g.Incarnation
 	switch {
 	case err != nil || ok && g.AckedGen > 0:
 		return err
@@ -197,7 +199,7 @@ func (n *Node) ensure(tx *ledgerTx, eo *v1alpha1.EndpointOwnership) error {
 		if err := tx.tx.CreateRecord(n.Record, state.Gen{Incarnation: inc, FirstSeq: 1, NextSeq: 1}); err != nil {
 			return err
 		}
-	case g.Incarnation != inc && !tx.tx.Archived(n.Record, inc):
+	case g.Incarnation != inc && !older && !tx.tx.Archived(n.Record, inc):
 		open, err := tx.Intents()
 		for _, in := range open {
 			err = errors.Join(err, tx.Abandon(in.TxnID))

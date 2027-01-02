@@ -1044,6 +1044,72 @@ func TestTransferAfterRestoreToUninitialized(t *testing.T) {
 	}
 }
 
+// A start that takes row 13 before the table, as state.db may have lost its
+// last commit or is behind /run, isolates the block and keeps the
+// incarnation of an unfinished initialization. The next round refuses an
+// older owner, and a transfer to that incarnation initializes the record.
+func TestStartRow13KeepsLaterIncarnation(t *testing.T) {
+	for _, behind := range []bool{false, true} {
+		tn := newServedNode(t)
+		tn.Ledger.Mirror = t.TempDir()
+		tn.transferTo(2)
+		old := tn.record()
+		tn.transferTo(3)
+		tn.api.casErrs = 1
+		if err := tn.startOrRound(t, true); err == nil {
+			t.Fatalf("behind %t: the transfer's CAS did not fail", behind)
+		}
+		tn.restore(old)
+		if behind {
+			if err := state.WriteMirror(tn.Ledger.Mirror, testRecord, state.Gen{Incarnation: 3, LocalGen: 9}); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			tn.lostCommit = filepath.Join(t.TempDir(), "lost-commit")
+		}
+		if err := tn.startOrRound(t, true); err != nil || tn.block(t).State != "Quarantined" {
+			t.Errorf("behind %t: start: %v, block %s; want it Quarantined", behind, err, tn.block(t).State)
+		}
+		if err := tn.reconcileRound(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		g, err := tn.gen(t)
+		if st := tn.record().Status; err != nil || g.Incarnation != 3 || st.WriterIncarnation != 1 || len(st.Conflicts) != 1 || st.Conflicts[0].Reason != "OlderOwner" {
+			t.Errorf("behind %t: record %+v, %v, status %+v; want incarnation 3, no initialization and an OlderOwner conflict", behind, g, err, st)
+		}
+		tn.transferTo(3)
+		err = tn.startOrRound(t, true)
+		if errors.Is(err, reconcile.ErrRetry) { // it settled the lost initialization
+			err = tn.startOrRound(t, true)
+		}
+		if w := tn.record().Status.WriterIncarnation; err != nil || w != 3 || tn.block(t).State != "Quarantined" {
+			t.Errorf("behind %t: transfer to 3: %v, written by incarnation %d, block %s", behind, err, w, tn.block(t).State)
+		}
+	}
+}
+
+// An older owner that initialized the record gets it back from an unfinished
+// initialization, with the block isolated (row 9).
+func TestStartOlderOwnerInitialized(t *testing.T) {
+	tn := newServedNode(t)
+	tn.transferTo(2)
+	old := tn.record()
+	old.Status.WriterIncarnation = 2
+	tn.transferTo(3)
+	tn.api.casErrs = 1
+	if err := tn.startOrRound(t, true); err == nil {
+		t.Fatal("the transfer's CAS did not fail")
+	}
+	tn.restore(old)
+	if err := tn.startOrRound(t, true); err != nil {
+		t.Fatal(err)
+	}
+	c := tn.record().Status.Conflicts
+	if g, err := tn.gen(t); err != nil || g.Incarnation != 2 || tn.block(t).State != "Quarantined" || len(c) != 1 || c[0].Reason != "LocalStateUntrusted" {
+		t.Errorf("record %+v, %v, block %s, conflicts %+v; want incarnation 2, Quarantined and LocalStateUntrusted", g, err, tn.block(t).State, c)
+	}
+}
+
 // An Untrusted block of a transferred record is not granted, and a round
 // moves it to Quarantined.
 func TestTransferUntrustedBlock(t *testing.T) {
