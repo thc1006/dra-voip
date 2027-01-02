@@ -428,11 +428,15 @@ func TestEnforceDefaultChanged(t *testing.T) {
 		{"/far.yaml", "dir", "far.yaml changed after"},
 		{"/dir/../link.yaml", "dir", "link.yaml changed after"},
 		{"/far.yaml", "link.yaml", "<nil>"},
+		{"/conf/data.yaml", "conf/..data", "data.yaml changed after"},
 	} {
 		root := t.TempDir()
 		conf, dir := filepath.Join(root, "conf"), filepath.Join(root, "dir")
 		if err := errors.Join(os.Mkdir(conf, 0o700), os.WriteFile(filepath.Join(conf, "ps.yaml"), []byte("defaults: {enforce: baseline}\n"), 0o600),
 			os.WriteFile(filepath.Join(conf, "ac.yaml"), []byte("plugins:\n- name: PodSecurity\n  path: /conf/ps.yaml\n"), 0o600),
+			// As in the volume of a ConfigMap.
+			os.Mkdir(filepath.Join(conf, "..1"), 0o700), os.Link(filepath.Join(conf, "ac.yaml"), filepath.Join(conf, "..1/data.yaml")),
+			os.Symlink("..1", filepath.Join(conf, "..data")), os.Symlink("..data/data.yaml", filepath.Join(conf, "data.yaml")),
 			os.Symlink("link.yaml", filepath.Join(root, "rel.yaml")), os.Symlink("/link.yaml", filepath.Join(conf, "abs.yaml")),
 			os.Symlink("../link.yaml", filepath.Join(root, "up.yaml")), os.Symlink("dir/ac.yaml", filepath.Join(root, "far.yaml")),
 			os.Symlink("conf/ac.yaml", filepath.Join(root, "link.yaml")), os.Symlink("conf", dir)); err != nil {
