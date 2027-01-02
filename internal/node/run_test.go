@@ -28,6 +28,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -2466,6 +2467,65 @@ func TestRunReplacesRecordAfterFailedInit(t *testing.T) {
 	}), db.Close())
 	if err != nil || g.AckedGen != 1 || b.State != "Available" {
 		t.Errorf("record %s has ackedGen %d and a block %q, %v; want 1 and Available", eo.Name, g.AckedGen, b.State, err)
+	}
+}
+
+// startWaiting starts a node that ran before, with testBlock as change left
+// it in this boot and an hour between the periodic rounds.
+func startWaiting(t *testing.T, tn *testNode, change func(b *state.BlockRecord)) *testRun {
+	t.Helper()
+	setVar(t, &period, time.Hour)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	begin := time.Now()
+	tn.Boottime = func() int64 { return int64(CoolingTime + time.Since(begin)) }
+	dir := t.TempDir()
+	r := startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := state.OpenDB(filepath.Join(dir, state.DBName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = state.Update(db, func(tx *state.LocalTx) error {
+		return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
+			b.StateBootID = tn.BootID
+			change(b)
+			return nil
+		})
+	})
+	if err := errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	return startRunIn(t, tn, dir)
+}
+
+// A block whose Cooling ends between two periodic rounds is offered then.
+func TestRunOffersCooledBlock(t *testing.T) {
+	tn := newTestNode(t)
+	r := startWaiting(t, tn, func(b *state.BlockRecord) {
+		b.State, b.StateBoottime = "Cooling", tn.Boottime()-int64(CoolingTime-3*time.Second)
+	})
+	if got := r.waitTaint(t, "Available"); got != "Available" {
+		t.Errorf("block shows %s, want Available", got)
+	}
+}
+
+// A cooled block whose offer the API server refuses waits for the next
+// periodic round.
+func TestRunLeavesEndedWait(t *testing.T) {
+	tn := newTestNode(t)
+	r := startWaiting(t, tn, func(b *state.BlockRecord) {
+		b.State, b.StateBoottime = "Cooling", tn.Boottime()-int64(CoolingTime)
+		tn.api.statusErrs = math.MaxInt
+	})
+	r.devices(t, 1)
+	rounds := r.count("get", "nodes")
+	time.Sleep(3 * time.Second)
+	if got := r.count("get", "nodes") - rounds; got > 1 || r.taint(t) != "Cooling" {
+		t.Errorf("%d rounds in the 3 s after the first publication, block %s; want 1 at most, Cooling", got, r.taint(t))
 	}
 }
 

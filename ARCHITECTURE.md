@@ -254,6 +254,12 @@ from Available or at the end of Cooling frees its media and backend ports, and a
 gate port is never given to another block, even after its own block retires
 ([`collision.go`](pkg/endpoint/collision.go)).
 
+dra-voip-node runs a round of its checks every 5 seconds, and one more when the
+Cooling of a block ends, at least a second after the last. That one makes the
+same checks as any other: a timer only says when to look, and the time is
+measured again, on `CLOCK_BOOTTIME`, before the block moves on
+([`periodic.go`](internal/reconcile/periodic.go)).
+
 ## EndpointOwnership
 
 Built: the CRD and its rules, `Evaluate`, the conditional writes, what rows 3,

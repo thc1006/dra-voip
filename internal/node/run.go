@@ -96,7 +96,8 @@ type Config struct {
 // files and archives those of claims state.db does not know, then
 // registers with the kubelet, adds the blocks the record gains and
 // publishes the record's blocks each round, every reconcile.Period, until
-// ctx ends; once the record is served, reconcile.Periodic runs the rounds.
+// ctx ends; once the record is served, reconcile.Periodic runs the rounds,
+// and one more when Cooling ends.
 // n carries the host probes and the directories; Run sets its record. A
 // row of the reconcile table the node does not handle ends Run with a
 // RowError, and a commit whose outcome is unknown with its
@@ -445,10 +446,12 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 		defer cancel()
 		_ = srv.Shutdown(sctx)
 	}()
+	var boot int64 // when the last round began
 	// The work of a round once the record is served. Only the write-back
 	// decides whether Periodic writes a heartbeat after it.
 	// SyncEpochStatus comes before FinishCooling.
 	round := func(ctx context.Context) error {
+		boot = n.Boottime()
 		n.kubeEvents.Resend(ctx)
 		err := errors.Join(n.reconcileRound(ctx), n.WatchEpochs(ctx), n.RetryQuarantines(ctx), n.Clean(ctx), n.ScanSockets(ctx), n.SyncBlockQuarantines(ctx),
 			n.SyncRelayEpochs(ctx), n.SyncEpochStatus(ctx), n.FinishCooling(ctx), n.CollectEpochs(ctx), n.reportPodsGone(ctx, cfg.Kube),
@@ -502,7 +505,7 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	// What it does for a claim or a Pod writes to state.db.
 	defer stopped()
 	// Periodic ends only when ctx does.
-	_ = n.Reconcile.Periodic(ctx, period, round)
+	_ = n.Reconcile.Periodic(ctx, period, round, func() (time.Duration, bool) { return n.nextWait(boot) })
 	return nil
 }
 

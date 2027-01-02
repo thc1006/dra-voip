@@ -19,13 +19,18 @@ package reconcile
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"k8s.io/utils/clock"
 	clocktesting "k8s.io/utils/clock/testing"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
+
+func noWait() (time.Duration, bool) { return 0, false }
 
 func TestPeriodicRunsEvery5s(t *testing.T) {
 	r, l, a := withAPI()
@@ -45,7 +50,7 @@ func TestPeriodicRunsEvery5s(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- r.Periodic(ctx, Period, round) }()
+	go func() { done <- r.Periodic(ctx, Period, round, noWait) }()
 	for deadline := time.Now().Add(10 * time.Second); !clk.HasWaiters(); time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("no ticker")
@@ -102,7 +107,9 @@ func periodic(t *testing.T, r *Reconciler, a *fakeAPI) func(d time.Duration) boo
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- r.Periodic(ctx, Period, func(context.Context) error { rounds <- true; return nil }) }()
+	go func() {
+		done <- r.Periodic(ctx, Period, func(context.Context) error { rounds <- true; return nil }, noWait)
+	}()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-done; !errors.Is(err, context.Canceled) {
@@ -174,5 +181,68 @@ func TestPeriodicSkipsWhenAPIDown(t *testing.T) {
 	// The next round tries again, before heartbeatPeriod.
 	if !step(Period) {
 		t.Error("no heartbeat once the API is back")
+	}
+}
+
+// A round runs when a wait ends, between ticks that stay 5 s apart, and only
+// a tick's round writes a heartbeat.
+func TestPeriodicWaits(t *testing.T) {
+	const ms = time.Millisecond
+	for _, c := range []struct {
+		name          string
+		left          []time.Duration // what wait returns, in turn, then no wait
+		took          []time.Duration // by each round, in turn, then none
+		fails         int             // so many rounds first
+		rounds, beats []time.Duration
+	}{
+		{"none", nil, nil, 0, []time.Duration{5000 * ms, 10000 * ms, 15000 * ms}, []time.Duration{5000 * ms, 15000 * ms}},
+		{"before the tick", []time.Duration{4800 * ms}, nil, 0,
+			[]time.Duration{4800 * ms, 5000 * ms, 10000 * ms, 15000 * ms}, []time.Duration{5000 * ms, 15000 * ms}},
+		{"after the tick", []time.Duration{5300 * ms, 300 * ms, 1300 * ms}, nil, 0,
+			[]time.Duration{5000 * ms, 6000 * ms, 7300 * ms, 10000 * ms, 15000 * ms}, []time.Duration{5000 * ms, 15000 * ms}},
+		{"due, and each round fails", slices.Repeat([]time.Duration{-time.Second}, 100), nil, 100,
+			[]time.Duration{1000 * ms, 2000 * ms, 3000 * ms, 4000 * ms}, nil},
+		{"after a tick whose round fails", []time.Duration{5300 * ms, 300 * ms}, nil, 1,
+			[]time.Duration{5000 * ms, 6000 * ms, 10000 * ms, 15000 * ms}, []time.Duration{10000 * ms}},
+		{"a slow round", []time.Duration{0, 0, 0}, []time.Duration{1500 * ms, 200 * ms}, 0,
+			[]time.Duration{1000 * ms, 4000 * ms, 5000 * ms, 10000 * ms, 15000 * ms}, []time.Duration{5000 * ms, 15000 * ms}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r, _, a := withAPI()
+				r.Clock = clock.RealClock{}
+				start := time.Now()
+				var rounds, beats []time.Duration
+				a.onUpdate = func(context.Context, *v1alpha1.EndpointOwnership) error {
+					beats = append(beats, time.Since(start))
+					return nil
+				}
+				limit := 16 * time.Second
+				if c.fails == 100 {
+					limit = 4500 * ms
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), limit)
+				defer cancel()
+				waits := 0
+				err := r.Periodic(ctx, Period, func(context.Context) error {
+					rounds = append(rounds, time.Since(start))
+					if n := len(rounds); n <= len(c.took) {
+						time.Sleep(c.took[n-1])
+					}
+					if len(rounds) <= c.fails {
+						return errors.New("still due")
+					}
+					return nil
+				}, func() (time.Duration, bool) {
+					if waits++; waits > len(c.left) {
+						return 0, false
+					}
+					return c.left[waits-1], true
+				})
+				if !errors.Is(err, context.DeadlineExceeded) || !slices.Equal(rounds, c.rounds) || !slices.Equal(beats, c.beats) {
+					t.Errorf("%v, rounds at %v, heartbeats at %v; want %v and %v", err, rounds, beats, c.rounds, c.beats)
+				}
+			})
+		})
 	}
 }
