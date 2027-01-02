@@ -57,7 +57,7 @@ func wholeLab(t *testing.T, digest string) (h *snapHost, e Env, build func(*Atte
 				return err
 			}
 		}
-		rec.VMs = []lab.VMRecord{{Name: "cp", Packages: lab.PackageRecord{KubeadmImages: []lab.ImageRef{
+		rec.VMs = []lab.VMRecord{{Name: "cp", DpkgSHA256: "bbbb", Packages: lab.PackageRecord{KubeadmImages: []lab.ImageRef{
 			{Ref: "registry.k8s.io/kube-apiserver:v1.37.3", ConfigDigest: digest, Target: lab.RoleControlPlane}}}}}
 		p := filepath.Join(a.dir(), "ssh", "known_hosts")
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
@@ -229,6 +229,9 @@ func TestRebuildTwice(t *testing.T) {
 			t.Errorf("cycle %d: keys %v %s to %s, control plane %v %v to %v, previous build.json %q, errors %q; want new keys, the same %v",
 				i+1, r.KeysDiffer, r.PrevKnownHostsSHA256, r.KnownHostsSHA256, r.ControlPlaneSame, r.PrevControlPlane, r.ControlPlane, r.PrevBuildSHA256, r.CompareErrors, cp)
 		}
+		if r.PackagesDiffer != nil {
+			t.Errorf("cycle %d: packages differ on %q, want none", i+1, r.PackagesDiffer)
+		}
 		if r.Seconds != r.End.Sub(r.Start).Seconds() || r.Start.After(r.Phases[0].Start) {
 			t.Errorf("cycle %d: %v s from %v to %v; want the span, starting at the first phase", i+1, r.Seconds, r.Start, r.End)
 		}
@@ -352,17 +355,27 @@ func notCounted(t *testing.T, e Env, recs []RebuildRecord, err error) RebuildRec
 	return recs[0]
 }
 
-func TestRebuildControlPlaneChanged(t *testing.T) {
-	_, e := rebuildHost(t, "sha256:1111")
+// otherPrevBuild gives the previous build other packages and another image
+// on cp than wholeLab's.
+func otherPrevBuild(t *testing.T, e Env) {
+	t.Helper()
 	rec := lab.BuildRecord{Schema: 1, BuildID: testBuild, Commit: testCommit, ObjectFormat: "sha256", HostRole: lab.HostRole,
-		VMs: []lab.VMRecord{{Name: "cp", Packages: lab.PackageRecord{KubeadmImages: []lab.ImageRef{
+		VMs: []lab.VMRecord{{Name: "cp", DpkgSHA256: "aaaa", Packages: lab.PackageRecord{KubeadmImages: []lab.ImageRef{
 			{Ref: "registry.k8s.io/kube-apiserver:v1.37.3", ConfigDigest: "sha256:2222", Target: lab.RoleControlPlane}}}}}}
 	if err := lab.WriteRecord(filepath.Join(e.StateDir, "builds", testBuild, "build.json"), rec); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestRebuildControlPlaneChanged(t *testing.T) {
+	_, e := rebuildHost(t, "sha256:1111")
+	otherPrevBuild(t, e)
 	recs, err := Rebuild(t.Context(), e, RebuildOptions{Up: UpOptions{VMUser: "dravoip", Snapshot: true}, Times: 2})
 	if r := notCounted(t, e, recs, err); r.ControlPlaneSame || r.PrevControlPlane["registry.k8s.io/kube-apiserver:v1.37.3"] != "sha256:2222" {
 		t.Errorf("control plane same %v, previous %v; want false, sha256:2222", r.ControlPlaneSame, r.PrevControlPlane)
+	}
+	if r := recs[0]; !slices.Equal(r.PackagesDiffer, []string{"cp"}) {
+		t.Errorf("packages differ on %q, want cp", r.PackagesDiffer)
 	}
 }
 
@@ -373,8 +386,8 @@ func TestRebuildPrevBuildUnreadable(t *testing.T) {
 	}
 	recs, err := Rebuild(t.Context(), e, RebuildOptions{Up: UpOptions{VMUser: "dravoip", Snapshot: true}, Times: 2})
 	r := notCounted(t, e, recs, err)
-	if len(r.CompareErrors) != 1 || !strings.HasPrefix(r.CompareErrors[0], "previous build.json: ") || strings.Contains(r.CompareErrors[0], e.StateDir) || r.PrevBuildSHA256 != "" {
-		t.Errorf("compare errors %q, previous build.json %q; want one decode error without the path", r.CompareErrors, r.PrevBuildSHA256)
+	if len(r.CompareErrors) != 1 || !strings.HasPrefix(r.CompareErrors[0], "previous build.json: ") || strings.Contains(r.CompareErrors[0], e.StateDir) || r.PrevBuildSHA256 != "" || r.PackagesDiffer != nil {
+		t.Errorf("compare errors %q, previous build.json %q, packages differ on %q; want one decode error without the path, and no VM", r.CompareErrors, r.PrevBuildSHA256, r.PackagesDiffer)
 	}
 }
 
@@ -552,6 +565,7 @@ func TestWriteRebuildKeepsRecords(t *testing.T) {
 func TestRebuildStopsOnFailure(t *testing.T) {
 	h, e := rebuildHost(t, "sha256:1111")
 	h.fail[virshKey("snapshot-create-as", "--domain", "dravoip-lab-worker-b", "--name", lab.SnapshotName, "--description", rebuildIDs[0]+"/1", "--atomic")] = errExit
+	otherPrevBuild(t, e)
 	f := &fakeM01{t: t, verdict: passing[lab.FinalVerdict], gates: passing[lab.GatesRecord]}
 	recs, err := Rebuild(t.Context(), e, m01Options(t, f, "20261207T100500Z-aaaa"))
 	if err == nil || !strings.Contains(err.Error(), "lab rebuild 1: snapshot: ") || len(recs) != 1 {
@@ -560,6 +574,9 @@ func TestRebuildStopsOnFailure(t *testing.T) {
 	phase, reason := recs[0].Failure()
 	if phase != "snapshot" || !strings.Contains(reason, "failed") || recs[0].OK || recs[0].BuildID != rebuildIDs[0] || recs[0].M01 != nil || len(f.argvs) != 0 {
 		t.Errorf("failure %s: %s, ok %v, build %s, m01 %+v, %d runs; want snapshot, not ok, %s, no run", phase, reason, recs[0].OK, recs[0].BuildID, recs[0].M01, len(f.argvs), rebuildIDs[0])
+	}
+	if recs[0].PackagesDiffer != nil {
+		t.Errorf("packages differ on %q after a failed up, want none", recs[0].PackagesDiffer)
 	}
 	var names []string
 	for _, in := range recs[0].HostInputs {

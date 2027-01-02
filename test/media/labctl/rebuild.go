@@ -68,7 +68,7 @@ type M01Result struct {
 }
 
 // rebuildSchema is the schema of RebuildRecord.
-const rebuildSchema = 3
+const rebuildSchema = 4
 
 // RebuildRecord is G0/lab-build/rebuild-<buildID>.json in the evidence
 // directory: one cycle from the running lab of PrevBuildID to the lab of
@@ -91,8 +91,10 @@ type RebuildRecord struct {
 	// KeysDiffer is whether the build's known_hosts differs from the
 	// previous build's, by SHA-256; ControlPlaneSame whether the control
 	// plane's kubeadm images have the config digests the previous build
-	// record gives. CompareErrors say why a file the record hashes was
-	// not read.
+	// record gives; PackagesDiffer names the VMs whose install-done is not
+	// that of the VM of that name in the previous build, if up succeeded and
+	// the previous build.json was read. CompareErrors say why a file the
+	// record hashes was not read.
 	KeysDiffer           bool              `json:"keysDiffer"`
 	PrevKnownHostsSHA256 string            `json:"prevKnownHostsSHA256"`
 	KnownHostsSHA256     string            `json:"knownHostsSHA256"`
@@ -100,6 +102,7 @@ type RebuildRecord struct {
 	PrevBuildSHA256      string            `json:"prevBuildSHA256"`
 	PrevControlPlane     map[string]string `json:"prevControlPlane"`
 	ControlPlane         map[string]string `json:"controlPlane"`
+	PackagesDiffer       []string          `json:"packagesDiffer"`
 	CompareErrors        []string          `json:"compareErrors,omitempty"`
 	M01                  *M01Result        `json:"m01"`
 	// HostInputs and Downloads are where a cycle that reached up took the
@@ -244,6 +247,9 @@ func rebuildOnce(ctx context.Context, e Env, o RebuildOptions, n int) (RebuildRe
 		r.ControlPlane = controlPlaneImages(b)
 		r.ControlPlaneSame = len(r.ControlPlane) > 0 && maps.Equal(r.ControlPlane, r.PrevControlPlane)
 		r.OK = err == nil
+		if r.OK && r.PrevBuildSHA256 != "" {
+			r.PackagesDiffer = packagesDiffer(prev, b)
+		}
 	}
 	if r.OK && o.M01 {
 		r.M01 = &M01Result{}
@@ -496,6 +502,18 @@ func controlPlaneImages(b lab.BuildRecord) map[string]string {
 		}
 	}
 	return m
+}
+
+// packagesDiffer returns the VMs of b whose install-done, which lists what
+// dpkg installed, is not that of the VM of the same name in prev.
+func packagesDiffer(prev, b lab.BuildRecord) []string {
+	var names []string
+	for _, v := range b.VMs {
+		if !slices.ContainsFunc(prev.VMs, func(p lab.VMRecord) bool { return p.Name == v.Name && p.DpkgSHA256 == v.DpkgSHA256 }) {
+			names = append(names, v.Name)
+		}
+	}
+	return names
 }
 
 // startingLab checks that the host holds the whole lab of the current
