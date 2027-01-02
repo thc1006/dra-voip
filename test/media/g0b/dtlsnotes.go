@@ -82,8 +82,9 @@ func DTLSNotes(dir string, r runjson.Run) ([]string, error) {
 // dtlsNote describes u by its time after refused, or is "" if u is no DTLS.
 func dtlsNote(u capture.UDP, refused time.Time) string {
 	p := u.Payload
-	// RFC 7983: a first byte of 20 to 63 is DTLS.
-	if len(p) <= 13 || p[0] < 20 || p[0] > 63 {
+	// RFC 7983: a first byte of 20 to 63 is DTLS. The digits of an NG cookie
+	// are there too, but 254 is the major version of DTLS 1.0 and 1.2 alone.
+	if len(p) <= 13 || p[0] < 20 || p[0] > 63 || p[1] != 254 {
 		return ""
 	}
 	epoch, kind := binary.BigEndian.Uint16(p[3:]), ""
