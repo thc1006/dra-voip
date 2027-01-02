@@ -147,6 +147,13 @@ func TestAudioStall(t *testing.T) {
 		}
 		return udps
 	}
+	onTimeLog := lines(0, 0)
+	// What ua-a and ua-b say; a case mutes a copy.
+	var says [2][]int16
+	for i := range says {
+		says[i] = playfile.Reference(playfile.Build(playfile.Spec{UA: "ua-" + "ab"[i:i+1], Freq: tone.Frequencies[i],
+			Amplitude: g0a.ToneAmplitude, Seconds: 30}))
+	}
 	for _, tc := range []struct {
 		name             string
 		muteFrom, muteTo int
@@ -171,14 +178,12 @@ func TestAudioStall(t *testing.T) {
 			dir := crosstalkRun(t, slices.Concat(threeCalls(), tc.udps), map[string]string{"heartbeat.txt": beats(16, 22)})
 			for i, ua := range []string{"c-caller", "c-callee"} {
 				d := filepath.Join(dir, "ua", ua)
-				labfake.WriteFiles(t, map[string]string{filepath.Join(d, "rtp-in.tsv"): lines(0, 0), filepath.Join(d, "rtp-out.tsv"): lines(0, 0)})
-				peer := 1 - i
-				pcm := playfile.Reference(playfile.Build(playfile.Spec{UA: "ua-" + "ab"[peer:peer+1], Freq: tone.Frequencies[peer],
-					Amplitude: g0a.ToneAmplitude, Seconds: 30}))
+				in, pcm := onTimeLog, slices.Clone(says[1-i])
 				if ua == "c-caller" {
-					labfake.WriteFiles(t, map[string]string{filepath.Join(d, "rtp-in.tsv"): lines(tc.heldFrom, tc.heldTo)})
+					in = lines(tc.heldFrom, tc.heldTo)
 					clear(pcm[max(tc.muteFrom-11, 0)*8000 : max(tc.muteTo-11, 0)*8000])
 				}
+				labfake.WriteFiles(t, map[string]string{filepath.Join(d, "rtp-in.tsv"): in, filepath.Join(d, "rtp-out.tsv"): onTimeLog})
 				writeWAV(t, d, pcm)
 			}
 			if tc.without != "" {

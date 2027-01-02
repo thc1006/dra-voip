@@ -30,7 +30,7 @@ import (
 func heard(t *testing.T, t0 time.Time) Heard {
 	t.Helper()
 	play := playfile.Spec{UA: "ua-a", Freq: 643, Amplitude: 8192, Seconds: 6}
-	h := Heard{Play: play, WAV: playfile.Reference(playfile.Build(play))[480:]}
+	h := Heard{Play: play, WAV: recorded(play)}
 	for k := range 300 {
 		p := Packet{At: t0.Add(time.Duration(k) * 20 * time.Millisecond), SSRC: 7, Seq: uint16(k), TS: 4294960000 + uint32(160*k)}
 		h.Out = append(h.Out, p)
