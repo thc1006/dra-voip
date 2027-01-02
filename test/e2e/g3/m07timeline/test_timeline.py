@@ -104,6 +104,16 @@ class Timeline(unittest.TestCase):
         self.sipp((1049, 5, 0), (1050, 6, 2), ("x", 7, 3))
         self.assertEqual(self.analyze()["errors"], ["new.csv: bad Unix time 'x'"])
 
+    def test_rows_at_the_same_time(self):
+        self.sipp((1049, 5, 0), (1050, 6, 1), (1050, 7, 3))
+        self.assertEqual(self.analyze()["errors"], [])
+
+    def test_rows_that_are_missing_or_out_of_order(self):
+        for want, rows in ("no rows", []), ("the rows are out of order", ["d\tt\t1050;6;2", "d\tt\t1049;7;3"]):
+            with self.subTest(want):
+                self.put("new.csv", "\n".join(["CurrentTime;TotalCallCreated;SuccessfulCall(C)", *rows, ""]))
+                self.assertEqual(self.analyze()["errors"], [f"new.csv: {want}"])
+
     def test_node(self):
         self.assertEqual(self.analyze()["nodes"], {"cp": {
             "rules": {"gone_ns": [-34 * S] * 2, "read_before": {"read_ns": [11 * S] * 2, "state": "gone"}, "back_ns": [12 * S] * 2},
