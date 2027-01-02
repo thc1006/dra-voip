@@ -201,6 +201,7 @@ func TestAudioStall(t *testing.T) {
 // Call b ends a second before call a does, and ua-a hears nothing in call
 // a from then on.
 func TestAudioPresenceOverlap(t *testing.T) {
+	t.Parallel()
 	dir := crosstalkRun(t, threeCalls(), map[string]string{"heartbeat.txt": beats(0, 0)})
 	writeCall(t, dir, "b", 355)
 	pcm := spoken("b")

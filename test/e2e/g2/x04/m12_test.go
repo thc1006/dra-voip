@@ -110,6 +110,7 @@ var callC = []journal.Record{
 }
 
 func TestJudgeM12(t *testing.T) {
+	t.Parallel()
 	cleaning := ev{"p1", 10, "block-state", map[string]string{"block": "b-1", "to": "Cleaning"}}
 	available := ev{"p1", 50, "block-state", map[string]string{"block": "b-1", "to": "Available"}}
 	prepared := ev{"p1", 60, "prepare-result", map[string]string{"claim": "c", "cdiID": "dra.voip/endpoint=c"}}
@@ -152,6 +153,7 @@ func TestJudgeM12Topology(t *testing.T) {
 // TestJudgeM12NoRecord has no event of the node, in its only log or in a
 // second one, and a journal with another call.
 func TestJudgeM12NoRecord(t *testing.T) {
+	t.Parallel()
 	ng := append(slices.Clone(callC), journal.Record{Kind: journal.Request, ID: "r2", CallID: "call-a", FromTag: "f"})
 	for _, file := range []string{"node-worker-a-node-1.log", "node-worker-a-node-2.log"} {
 		for _, log := range []string{"", events.Prefix + "{\n"} {
@@ -251,6 +253,7 @@ func TestJudgeM12NoCall(t *testing.T) {
 // TestJudgeM12Missed has a driver that stopped because relay C did not get
 // A's block, also before handover.json named all.
 func TestJudgeM12Missed(t *testing.T) {
+	t.Parallel()
 	oneBlock := `{"items": [` + slice("dra.voip", "worker-a", "10.77.0.11", 4) + `]}`
 	for _, tc := range []struct {
 		name, missed, want string
@@ -411,6 +414,7 @@ func TestJudgeM12Gate(t *testing.T) {
 }
 
 func TestJudgeM12Journal(t *testing.T) {
+	t.Parallel()
 	handedOver := record(
 		ev{"p1", 10, "block-state", map[string]string{"block": "b-1", "to": "Cleaning"}},
 		ev{"p1", 50, "block-state", map[string]string{"block": "b-1", "to": "Available"}},

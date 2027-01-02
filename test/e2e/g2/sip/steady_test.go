@@ -26,6 +26,7 @@ import (
 )
 
 func TestSteady(t *testing.T) {
+	t.Parallel()
 	r, c := ng13Run(t)
 	t0, _, _ := established(r.onBridge(c.ID))
 	end := t0.Add(ng13Length)
