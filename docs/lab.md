@@ -1103,11 +1103,14 @@ below. *Not yet run from this guide.*
   list from before. `up` also loads `cls_u32` and `sch_htb`, so a list saved after `up` has
   them: after `down`, remove them too, unless the host had them before the lab.
 - The packages that the blocks above installed and the host did not have before, `tmux`
-  and `git` among them.
+  and `git` among them, and `kubectl` and `helm` in `/usr/local/bin`. The files `kubectl`,
+  `kubectl.sha256` and `helm` in the home directory are from their installation.
 - The host settings made for the lab, in reverse: the chrony files, the `pool` line of
   `/etc/chrony/chrony.conf` if you commented it out, and a restart,
-  `ptp_kvm`, `net.ipv4.ip_forward`, `firewall_backend` and the libvirtd restart, the bridge
-  netfilter settings, the sudo rule, the group memberships, `apt-mark unhold`, and
+  `ptp_kvm`, `net.ipv4.ip_forward`, the file with `net.ipv4.ip_local_port_range`, the
+  `lab-mgmt` accept in the boot file and in the live ruleset, `firewall_backend` and the
+  libvirtd restart, the bridge netfilter settings, the sudo rule, the group memberships,
+  `apt-mark unhold`, and
   `/etc/apt/sources.list.d/dra-voip-lab.list` and `/etc/apt/preferences.d/dra-voip-lab` if
   you made them. Remove `/etc/tmpfiles.d/dra-voip-lab-thp.conf`, and set `defrag` to the value
   you noted, for `madvise` with
