@@ -90,7 +90,7 @@ cat >"$T/bin/go" <<'SH'
 #!/bin/bash
 echo "go CGO_ENABLED=${CGO_ENABLED:-} $*" >>"$GO_LOG"
 case $1 in
-build)
+build | test)
   while [[ $1 != -o ]]; do shift; done
   o=$2
   for p in "${@:3}"; do if [[ $o == */ ]]; then echo "$p" >"$o/${p##*/}"; else echo "$p" >"$o"; fi; done ;;
@@ -134,6 +134,9 @@ for f in images/dra-voip-node.oci.tar images/dra-voip-node-faults.oci.tar images
   bin/path bin/prepare bin/observer bin/dra-voip-observer.service bin/ngsend; do
   [[ -s $S/$f ]] || fail "stage has no $f"
 done
+# The handover sequences that x03seqlab.sh runs on cp.
+[[ $(cat "$S/bin/kamailiocfg.test" 2>/dev/null) == ./test/media/kamailiocfg ]] || fail "bin/kamailiocfg.test is $(cat "$S/bin/kamailiocfg.test" 2>&1)"
+grep -q '^go CGO_ENABLED=0 test -c -tags g0a ' "$T/go.log" || fail "no test build: $(cat "$T/go.log")"
 # The NG sender that L5's m18.sh runs on cp, built from the stage's commit.
 [[ $(cat "$S/bin/ngsend") == ./test/media/cmd/ngsend ]] || fail "bin/ngsend is $(cat "$S/bin/ngsend")"
 # M04's lab driver adds a block with dra-voip-plan and plans and judges with m04.

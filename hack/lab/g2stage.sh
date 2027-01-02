@@ -210,6 +210,8 @@ cp _output/lab/bin/* "$S/bin/"
 CGO_ENABLED=0 go build -trimpath -o "$S/bin/" ./hack/demo/manifests ./hack/kind/nftrules ./test/e2e/g2/cmd/path \
   ./hack/demo/prepare ./test/e2e/g1/cmd/observer ./test/media/cmd/ngsend ./test/e2e/g2/m04/cmd/m04 ./cmd/dra-voip-plan ./test/e2e/g2/gatefault/cmd/gatefault \
   ./test/e2e/g2/x04/cmd/x04 ./test/media/cmd/sipua ./test/media/cmd/ingress ./test/e2e/g2/sipcase
+# The handover sequences that x03seqlab.sh runs on cp.
+CGO_ENABLED=0 go test -c -tags g0a -trimpath -o "$S/bin/kamailiocfg.test" ./test/media/kamailiocfg
 cp test/e2e/g1/cmd/observer/dra-voip-observer.service "$S/bin/"
 cp -r deployments/helm/dra-voip "$S/chart"
 cp hack/lab/g2path.sh hack/lab/lib.sh hack/lab/previous-logs.sh hack/lab/relayident.sh hack/lab/d11.sh test/e2e/g2/gatefault-hold.sh test/e2e/g2/m04/m04lab.sh "$S/"
