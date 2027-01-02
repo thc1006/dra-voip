@@ -284,14 +284,15 @@ func (e *RowError) Error() string {
 // initialization, rows 6 and 7 initialize the record, after a transfer
 // with its blocks Quarantined, rows 3, 9, 10 and 13 isolate its blocks,
 // 3, 9 and 10 with a conflict, as do 10 and 13 below row 4 without one,
-// which is frozen otherwise and abandons a relaxation of row 5 instead of
-// completing it, row 3 then refuses the record, row 11 goes on to row 12
-// or 14, and row 12 is the normal case, where the first start of a boot
-// writes its bootNonce once the intents an earlier boot left are abandoned,
-// as rows 8 and 14 write the record back. The record of a retired address
-// stays frozen and goes on to rows 5, 8, 12 and 14 as well; on row 3 it is
-// refused, and on any other row left as it is; a row that isolates marks
-// its blocks Untrusted. A round without a conclusion is retried.
+// which is frozen otherwise and abandons a relaxation of row 5, and the
+// intents an earlier boot left, instead of completing them, row 3 then
+// refuses the record, row 11 goes on to row 12 or 14, and row 12 is the
+// normal case, where the first start of a boot writes its bootNonce once
+// the intents an earlier boot left are abandoned, as rows 8 and 14 write
+// the record back. The record of a retired address stays frozen and goes on
+// to rows 4, 5, 8, 12 and 14 as well; on row 3 it is refused, and on any
+// other row left as it is; a row that isolates marks its blocks Untrusted.
+// A round without a conclusion is retried.
 func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnership) error {
 	e, err := external(eo)
 	if err != nil {
@@ -416,11 +417,12 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 		}
 		// Row 11 for its CAS.
 		return n.reconcileStart(ctx, eo)
-	case d.Row == 4:
+	case row == 4:
 		// Frozen: no relaxation passes its base check while a conflict is
 		// unacked.
 		slog.Warn("record frozen by unacked conflicts", "record", n.Record, "conflicts", e.UnackedConflicts)
-		return nil
+		_, err := n.leaveBoot(ctx, e.BootNonce, l.OpenIntents)
+		return err
 	case d.Row == 2:
 		return errors.Join(n.refuseOlder(ctx, eo, l), &RowError{n.Record, d.Row})
 	case d.Row == 1 && !slices.Contains([]int{3, 5, 8, 12, 14}, row):
