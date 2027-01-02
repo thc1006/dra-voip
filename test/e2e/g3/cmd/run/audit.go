@@ -150,17 +150,22 @@ func auditAttempt(c g3.Case, series, n int, dir string) ([]g1.Summary, error) {
 }
 
 // auditSummary composes a's summary again from the runs in dir, each of
-// which has to have the verdict in its verdict.json.
+// which has to have the judgment in its verdict.json.
 func auditSummary(a g1.Attempt, dir string) (g1.Summary, error) {
 	var files []string
 	for _, v := range a.Variants {
-		var run, judged struct{ Verdict *runjson.Verdict }
+		var run g1.VariantRun
+		var judged struct {
+			Case         string
+			Observations []g1.Observation
+			Verdict      *runjson.Verdict
+		}
 		vdir := filepath.Join(dir, v)
 		if err := errors.Join(g2.ReadJSON(vdir, "run.json", &run), g2.ReadJSON(vdir, "verdict.json", &judged)); err != nil {
 			return g1.Summary{}, err
 		}
-		if !reflect.DeepEqual(run, judged) {
-			return g1.Summary{}, fmt.Errorf("%s: run.json and verdict.json have different verdicts", vdir)
+		if judged.Case != a.CaseID || !reflect.DeepEqual(judged.Observations, run.Observations) || !reflect.DeepEqual(judged.Verdict, run.Verdict) {
+			return g1.Summary{}, fmt.Errorf("%s: verdict.json has another case, observation or verdict than run.json", vdir)
 		}
 		files = append(files, filepath.Join(v, "run.json"))
 	}
