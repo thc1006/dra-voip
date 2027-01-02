@@ -104,10 +104,18 @@ func sessionTimers(hops [2]sipHop, st capture.Stats, voids []string) g1.Observat
 	return g1.NewObservation("m15-session-timers", fails, voids)
 }
 
-// hopsOf splits the SIP in udps between Kamailio k and PathCall's caller
+// splitter splits the SIP in udps between Kamailio k and PathCall's caller
 // and callee in t. Its error names the messages that do not parse, which
 // it leaves out.
+type splitter func(udps []capture.UDP, t topology.Topology, k netip.AddrPort) ([2]sipHop, error)
+
+// hopsOf is the splitter for a caller at t's SIP port.
 func hopsOf(udps []capture.UDP, t topology.Topology, k netip.AddrPort) ([2]sipHop, error) {
+	return hopsAt(udps, t, k, t.SIPPort)
+}
+
+// hopsAt is hopsOf with the caller at port, which a NAT may give it.
+func hopsAt(udps []capture.UDP, t topology.Topology, k netip.AddrPort, port uint16) ([2]sipHop, error) {
 	var hops [2]sipHop
 	var errs []error
 	for i, name := range []string{PathCall.Caller, PathCall.Callee} {
@@ -117,6 +125,7 @@ func hopsOf(udps []capture.UDP, t topology.Topology, k netip.AddrPort) ([2]sipHo
 		}
 		hops[i].ua = netip.AddrPortFrom(t.UAs[j].IP, t.SIPPort)
 	}
+	hops[0].ua = netip.AddrPortFrom(hops[0].ua.Addr(), port)
 	for _, u := range udps {
 		for i := range hops {
 			h := &hops[i]
@@ -159,23 +168,23 @@ func bridgeWhole(r runjson.Run, frames int) error {
 // formal M01 run in call, whose UAs run pjsua with --use-timer=0. A
 // capture that cannot be read, or not in full, voids it.
 func callTimers(call string, r runjson.Run) g1.Observation {
-	hops, st, voids, err := bridgeHops(call, r)
+	hops, st, voids, err := bridgeHops(call, r, hopsOf)
 	if err != nil {
 		return g1.NewObservation("m15-session-timers", nil, []string{err.Error()})
 	}
 	return sessionTimers(hops, st, voids)
 }
 
-// bridgeHops reads the hops of r's call from its bridge capture in call,
-// how the capture read, and why it may lack part of the call.
-func bridgeHops(call string, r runjson.Run) (hops [2]sipHop, st capture.Stats, voids []string, err error) {
+// bridgeHops reads the hops of r's call from its bridge capture in call, by
+// split, how the capture read, and why it may lack part of the call.
+func bridgeHops(call string, r runjson.Run, split splitter) (hops [2]sipHop, st capture.Stats, voids []string, err error) {
 	var t topology.Topology
 	err = ReadJSON(call, "topology.json", &t)
 	udps, st, rerr := capture.ReadUDP(filepath.Join(call, "capture", "bridge.pcap"))
 	if err = errors.Join(err, rerr); err != nil {
 		return hops, st, nil, errors.New(g0a.MaskText(call, err.Error()))
 	}
-	hops, err = hopsOf(udps, t, netip.AddrPortFrom(t.Kamailio.IP, t.SIPPort))
+	hops, err = split(udps, t, netip.AddrPortFrom(t.Kamailio.IP, t.SIPPort))
 	for _, err := range []error{err, bridgeWhole(r, st.Frames)} {
 		if err != nil {
 			voids = append(voids, err.Error())
