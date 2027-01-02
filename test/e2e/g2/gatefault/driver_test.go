@@ -765,21 +765,29 @@ func TestDialogs(t *testing.T) {
 echo x >>"$OUT/calls"
 case $(wc -l <"$OUT/calls") in
 2) exec sleep 60 ;;
-3) touch "$OUT/third" && sleep 0.5 ;;
+3) # in progress until after the stop
+  touch "$OUT/third"
+  until [[ -e $OUT/stopped ]]; do sleep 0.05; done
+  sleep 0.5 ;;
 esac
 echo "$*"
 `
 	if err := os.WriteFile(filepath.Join(bin, "crictl"), []byte(crictl), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// It keeps the limit in OUT/limits and ends the command after 3 s.
-	const timeout = "#!/bin/bash\necho $1 >>$OUT/limits\nexec /usr/bin/timeout 3 \"${@:2}\"\n"
+	// It keeps the limit in OUT/limits and ends the second command after 3 s.
+	const timeout = `#!/bin/bash
+echo $1 >>"$OUT/limits"
+s=60
+[[ $(wc -l <"$OUT/limits") != 2 ]] || s=3
+exec /usr/bin/timeout $s "${@:2}"
+`
 	if err := os.WriteFile(filepath.Join(bin, "timeout"), []byte(timeout), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	script := `source "$1/test/e2e/g2/gatefault.sh" "$2"
 kc() { echo cp; }
-node_sh() { bash -c "$2"; }
+node_sh() { bash -c "$2" && touch "$out/stopped"; }
 dialogs
 until [[ -e $out/third ]]; do sleep 0.05; done
 dialogs_stop
