@@ -120,10 +120,10 @@ func untrusted(d reconcile.Decision) bool {
 
 func unmarked(b state.NamedBlock) bool { return !b.Untrusted && b.State != "Retired" }
 
-// markUntrusted marks each block that eo retires Untrusted. Once the
-// record is initialized, one that state.db does not hold yet is stored
-// Available and Untrusted, and its open relaxation is abandoned. If eo's
-// status lists it, it is stored Retired instead.
+// markUntrusted marks each block that eo retires Untrusted. If state.db has
+// the record, a block that it does not hold yet is stored Available and
+// Untrusted, and its open relaxation is abandoned. If eo's status lists the
+// block, it is stored Retired instead.
 func (n *Node) markUntrusted(tx *ledgerTx, eo *v1alpha1.EndpointOwnership) error {
 	blocks, err := tx.tx.Blocks(n.Record)
 	for _, b := range blocks {
@@ -131,8 +131,8 @@ func (n *Node) markUntrusted(tx *ledgerTx, eo *v1alpha1.EndpointOwnership) error
 			err = errors.Join(err, tx.tx.ChangeBlock(n.Record, b.Name, func(r *state.BlockRecord) error { r.Untrusted = true; return nil }))
 		}
 	}
-	g, _, gerr := tx.gen()
-	if err = errors.Join(err, gerr); err != nil || g.AckedGen == 0 {
+	_, ok, gerr := tx.gen()
+	if err = errors.Join(err, gerr); err != nil || !ok {
 		return err
 	}
 	open, err := tx.Intents()
