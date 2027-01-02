@@ -72,6 +72,7 @@ func labM17(t *testing.T, series int, purpose runjson.Purpose, commits [3]string
 			return []g1.Observation{{Kind: "test", Result: results[n]}}, nil
 		}
 	}
+	labfake.WriteFiles(t, map[string]string{filepath.Join(root, "bin", "current", "labctl"): "#!/bin/sh\n[ \"$1\" = revert ] || printf 'ok a\\nok b\\n'\n"})
 	rn := &g3.Runner{Root: root, Look: recordLab}
 	var dirs []string
 	for ; n < 3; n++ {
@@ -85,10 +86,9 @@ func labM17(t *testing.T, series int, purpose runjson.Purpose, commits [3]string
 		if _, err := rn.Run(t.Context(), c, a, uint64(n+3), filepath.Join(dirs[n], "M17")); err != nil {
 			t.Fatal(err)
 		}
-		labfake.WriteFiles(t, map[string]string{
-			filepath.Join(dirs[n], "M17", "end-revert.txt"): "",
-			filepath.Join(dirs[n], "M17", "end-check.txt"):  "ok a\nok b\n",
-		})
+		if err := (&labRun{state: root}).end(t.Context(), filepath.Join(dirs[n], "M17")); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return dirs
 }
@@ -167,10 +167,15 @@ func TestAuditSeriesRefuses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	check := strings.SplitAfter(string(sums), "\n")[1]
 	for _, tc := range []struct{ name, from, to string }{
 		{"end-revert.txt", "", "labctl: x\n"},
 		{"end-check.txt", "ok a", "FAIL a: x"},
 		{"end-check.txt", "ok b", "FAIL b: x"},
+		{"end-check.txt", "ok b\n", ""},
+		{"SHA256SUMS", "end-check.txt", "end-revert.txt"},
+		{"SHA256SUMS", check, ""},
+		{"also/NG04/SHA256SUMS", "", check},
 		{"SHA256SUMS", "attempt-2", "attempt-1"},
 		{"SHA256SUMS", "", "x"},
 		{"SHA256SUMS", "", string(sums)},
