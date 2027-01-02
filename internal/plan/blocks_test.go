@@ -239,7 +239,7 @@ func TestAddBlockAfterReenroll(t *testing.T) {
 	if added, err := AddBlock(t.Context(), f, nil, nil, out, recA); err == nil || len(added) != 0 {
 		t.Errorf("the older owner: added %+v, %v; want an error", added, err)
 	}
-	o := ReenrollOptions{Realm: r.Realm, LocalIP: r.LocalIP, Node: node, MachineUUID: uuidB, Incarnation: 2}
+	o := ReenrollOptions{Realm: r.Realm, LocalIP: r.LocalIP, Node: node, MachineUUID: uuidB, Incarnation: 2, FencingRef: "t-1"}
 	f.system[node] = uuidB
 	f.report(o)
 	if a, err := Reenroll(t.Context(), f, o); err != nil || !a.Appended {
