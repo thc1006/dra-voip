@@ -309,6 +309,68 @@ func publishTwo(t *testing.T) (*testNode, *publication, string, taintsPlugin) {
 	return tn, pb, other, taints
 }
 
+// publishAvailable is startTwo after a round that published both blocks
+// Available.
+func publishAvailable(t *testing.T) (*testNode, *publication, string, taintsPlugin) {
+	t.Helper()
+	tn, other := startTwo(t)
+	taints := taintsPlugin{}
+	pb, kube := publisher(t, tn, taints)
+	tn.publishTaints = func(ctx context.Context) error { return pb.taint(ctx, tn.Node) }
+	if err := pb.publish(t.Context(), kube, tn.Node, tn.NodeName); err != nil {
+		t.Fatal(err)
+	}
+	if want := (taintsPlugin{testBlock: "", other: ""}); !maps.Equal(taints, want) {
+		t.Fatalf("published taints %v, want %v", taints, want)
+	}
+	return tn, pb, other, taints
+}
+
+// republish publishes tn's blocks in full, as a round does.
+func (pb *publication) republish(t *testing.T, tn *testNode) {
+	t.Helper()
+	pb.mu.Lock()
+	defer pb.mu.Unlock()
+	if _, _, err := pb.update(t.Context(), tn.Node, pb.uid); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// unlist takes block off the record's list.
+func (tn *testNode) unlist(block string) {
+	eo := tn.record()
+	eo.Spec.Blocks = slices.DeleteFunc(eo.Spec.Blocks, func(e v1alpha1.BlockEntry) bool { return e.Name == block })
+	tn.restore(eo)
+}
+
+// A Prepare that cannot check the record publishes the other, Available
+// block Frozen. Only a full publication after a check takes the taint away.
+func TestPrepareRecordUnreadPublishesFrozen(t *testing.T) {
+	tn, pb, other, taints := publishAvailable(t)
+	tn.publishTainted = func(ctx context.Context, block string) error { return pb.prepared(ctx, tn.Node, block) }
+	if err := tn.grant(t.Context(), reconcile.Body{Block: testBlock, ToState: "Prepared", ClaimUID: testUID, PodUID: testPod}); err != nil {
+		t.Fatal(err)
+	}
+	tn.api.getErrs = 1
+	if _, err := tn.prepare(t); !errors.Is(err, reconcile.ErrRetry) {
+		t.Fatalf("Prepare = %v, want a retry", err)
+	}
+	want := taintsPlugin{testBlock: "Prepared", other: "Frozen"}
+	if !maps.Equal(taints, want) {
+		t.Errorf("published taints %v, want %v", taints, want)
+	}
+	if _, _, _, _, err := tn.judge(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := pb.taint(t.Context(), tn.Node); err != nil || !maps.Equal(taints, want) {
+		t.Errorf("published taints %v after a check, %v; want %v", taints, err, want)
+	}
+	pb.republish(t, tn)
+	if want := (taintsPlugin{testBlock: "Prepared", other: ""}); !maps.Equal(taints, want) {
+		t.Errorf("published taints %v in full, want %v", taints, want)
+	}
+}
+
 // A Prepare whose kubelet gives up while the grant commits fails with its
 // block published Prepared. The other block keeps its taint.
 func TestFailedPreparePublishesTaint(t *testing.T) {

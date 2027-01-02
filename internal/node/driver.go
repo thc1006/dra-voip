@@ -126,16 +126,12 @@ func (n *Node) entries(tx *ledgerTx, onHost func(netip.Addr) bool) (out, absent,
 		return nil, nil, nil, err
 	}
 	unread := false
-	var unlisted []string
-	if last := n.unlisted.Load(); last != nil {
-		unlisted = *last
-	}
 	for _, b := range blocks {
 		blk, err := n.blockOf(tx.tx, b.Name)
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		e := publish.Entry{Name: b.Name, Block: blk, State: b.State, Frozen: n.frozen.Load() || slices.Contains(unlisted, b.Name)}
+		e := publish.Entry{Name: b.Name, Block: blk, State: b.State, Frozen: n.blockFrozen(b.Name)}
 		if blk.Authority != endpoint.BuildAuthority {
 			if b.State != "Retired" {
 				other = append(other, e)
@@ -159,4 +155,14 @@ func (n *Node) entries(tx *ledgerTx, onHost func(netip.Addr) bool) (out, absent,
 	}
 	n.unread.Store(unread)
 	return out, absent, other, nil
+}
+
+// blockFrozen reports whether block is published Frozen while it is
+// Available, by the last reads of the record.
+func (n *Node) blockFrozen(block string) bool {
+	if n.frozen.Load() {
+		return true
+	}
+	unlisted := n.unlisted.Load()
+	return unlisted != nil && slices.Contains(*unlisted, block)
 }
