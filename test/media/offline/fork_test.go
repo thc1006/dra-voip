@@ -240,8 +240,8 @@ func TestForkedNoPick(t *testing.T) {
 	ng := func(relay int, cmd, via, result string) []capture.UDP {
 		kam, r := netip.AddrPortFrom(top.Kamailio.IP, 30000), netip.AddrPortFrom(top.Relays[relay].IP, top.Relays[relay].NGPort)
 		cookie := fmt.Sprintf("%d%s%s ", relay, cmd, via)
-		return []capture.UDP{{Src: kam, Dst: r, Payload: fmt.Appendf(nil, "%sd7:call-id2:c17:command%d:%s10:via-branch%d:%se", cookie, len(cmd), cmd, len(via), via)},
-			{Src: r, Dst: kam, Payload: fmt.Appendf(nil, "%sd6:result%d:%se", cookie, len(result), result)}}
+		return []capture.UDP{{At: connect, Src: kam, Dst: r, Payload: fmt.Appendf(nil, "%sd7:call-id2:c17:command%d:%s10:via-branch%d:%se", cookie, len(cmd), cmd, len(via), via)},
+			{At: connect, Src: r, Dst: kam, Payload: fmt.Appendf(nil, "%sd6:result%d:%se", cookie, len(result), result)}}
 	}
 	refused := slices.Concat(call, ng(0, "offer", "z9b", "error"), ng(1, "offer", "z9b", "ok"), ng(1, "offer", "z9d", "ok"), ng(1, "answer", "z9b", "ok"))
 	deleted := slices.Concat(refused, ng(1, "delete", "z9d", "ok"))

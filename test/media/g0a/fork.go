@@ -22,6 +22,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -34,13 +35,18 @@ var ErrForkInput = errors.New("no call to check")
 // which may have been sent if the capture is not whole.
 var ErrForkMissing = errors.New("not in the capture")
 
+// branchDeleteIn bounds the time from the relay's ok to the answer to the
+// delete of the other branch's side. Kamailio sends deletes once a second.
+const branchDeleteIn = 2 * time.Second
+
 // ForkBranch checks the branch of call c that Kamailio forked to UA ring,
 // which only rang. In udps, a capture of Kamailio's SIP and NG, ring got
 // the caller's INVITE and a CANCEL and sent 180 and 487 as its one final
-// answer, and the relay deleted the branch's side: a delete names the
-// via-branch of the offer the answer does not name, and the relay replied
-// ok. In ringTap, a capture at ring, no datagram but SIP went to or from
-// it: one that did fails its check even when udps lacks the call.
+// answer, and the relay deleted the branch's side: within branchDeleteIn of
+// its ok to the answer a delete names the via-branch of the offer the
+// answer does not name, and the relay replied ok before the BYE. In
+// ringTap, a capture at ring, no datagram but SIP went to or from it: one
+// that did fails its check even when udps lacks the call.
 func ForkBranch(udps, ringTap []capture.UDP, t topology.Topology, c Call, ring string) []Check {
 	checks := []Check{{Name: "fork sip canceled"}, {Name: "fork ng deleted"}, {Name: "fork no media"}}
 	caller, _, err := c.check(t)
@@ -78,7 +84,8 @@ func ForkBranch(udps, ringTap []capture.UDP, t topology.Topology, c Call, ring s
 	}
 	call, unparsed := CallMessages(udps, t.SIPPort, func(id string) bool { return id == invite.m.CallID })
 	checks[0].Err = errors.Join(canceled(call, invite.m.CSeqNum, kamSIP, netip.AddrPortFrom(ru.IP, t.SIPPort)), unparsed)
-	checks[1].Err = branchDeleted(udps, t.Kamailio.IP, relay, invite.m.CallID)
+	_, _, bye, _ := CallTimes(udps, t, c)
+	checks[1].Err = branchDeleted(udps, t.Kamailio.IP, relay, invite.m.CallID, bye)
 	return checks
 }
 
@@ -114,12 +121,17 @@ func canceled(call []SIPPacket, cseq uint32, kam, ring netip.AddrPort) error {
 
 // branchDeleted checks that kam sent relay two offers of call callID with
 // distinct via-branches, an answer naming one of them, and a delete naming
-// the other, which the relay replied ok to, and none naming the one answered.
-func branchDeleted(udps []capture.UDP, kam netip.Addr, relay topology.Relay, callID string) error {
+// the other, and none naming the one answered. The first such delete came
+// within branchDeleteIn of the relay's ok to the answer, and the relay
+// replied ok to one before bye, unless bye is zero.
+func branchDeleted(udps []capture.UDP, kam netip.Addr, relay topology.Relay, callID string, bye time.Time) error {
 	ng := netip.AddrPortFrom(relay.IP, relay.NGPort)
-	vias := map[string][]string{} // by command, in order
-	var deletes []ngMessage
-	ok := map[string]bool{} // cookies of ok replies
+	type command struct {
+		ngMessage
+		at time.Time
+	}
+	vias, sent := map[string][]string{}, map[string][]command{} // by command, in order
+	ok := map[string][]time.Time{}                              // when ok replies came, by cookie
 	for _, u := range udps {
 		toNG, fromNG := u.Dst == ng && u.Src.Addr() == kam, u.Src == ng && u.Dst.Addr() == kam
 		if !toNG && !fromNG {
@@ -129,19 +141,18 @@ func branchDeleted(udps []capture.UDP, kam netip.Addr, relay topology.Relay, cal
 		switch {
 		case err != nil:
 		case fromNG:
-			ok[m.cookie] = ok[m.cookie] || m.dict["result"] == "ok"
+			if m.dict["result"] == "ok" {
+				ok[m.cookie] = append(ok[m.cookie], u.At)
+			}
 		case m.dict["call-id"] == callID:
 			cmd := m.dict["command"]
-			vias[cmd] = append(vias[cmd], m.dict["via-branch"])
-			if cmd == "delete" {
-				deletes = append(deletes, m)
-			}
+			vias[cmd], sent[cmd] = append(vias[cmd], m.dict["via-branch"]), append(sent[cmd], command{m, u.At})
 		}
 	}
 	if len(vias) == 0 {
 		return fmt.Errorf("%w: no NG command of the call", ErrForkMissing)
 	}
-	for _, d := range deletes {
+	for _, d := range sent["delete"] {
 		if via := d.dict["via-branch"]; via != "" && slices.Contains(vias["answer"], via) {
 			return fmt.Errorf("a delete to %s names via-branch %s, which answered", relay.Name, via)
 		}
@@ -166,8 +177,29 @@ func branchDeleted(udps []capture.UDP, kam netip.Addr, relay topology.Relay, cal
 	}
 	// Kamailio repeats a delete the relay refused for up to delmax, so
 	// after a refusal the one it accepted may be missing.
-	if !slices.ContainsFunc(deletes, func(m ngMessage) bool { return m.dict["via-branch"] == other && ok[m.cookie] }) {
+	var first time.Time
+	var accepted []time.Time
+	for _, d := range sent["delete"] {
+		if d.dict["via-branch"] != other {
+			continue
+		}
+		if first.IsZero() {
+			first = d.at
+		}
+		accepted = append(accepted, ok[d.cookie]...)
+	}
+	// Kamailio sends the answer again when the relay's ok does not reach it.
+	answered := ok[sent["answer"][i].cookie]
+	switch {
+	case len(answered) == 0:
+		return fmt.Errorf("%w: no ok of %s to the answer of via-branch %s", ErrForkMissing, relay.Name, vias["answer"][i])
+	case len(accepted) == 0:
 		return fmt.Errorf("%w: no delete of via-branch %s that %s replied ok to", ErrForkMissing, other, relay.Name)
+	case first.Before(answered[0]) || first.Sub(answered[len(answered)-1]) > branchDeleteIn:
+		return fmt.Errorf("%w: no delete of via-branch %s within %v of the ok to the answer, the first came %v after it",
+			ErrForkMissing, other, branchDeleteIn, first.Sub(answered[len(answered)-1]))
+	case !bye.IsZero() && !slices.MinFunc(accepted, time.Time.Compare).Before(bye):
+		return fmt.Errorf("%w: no delete of via-branch %s that %s replied ok to before the BYE", ErrForkMissing, other, relay.Name)
 	}
 	return nil
 }

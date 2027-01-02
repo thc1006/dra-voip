@@ -23,6 +23,7 @@ import (
 	"net/netip"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -53,13 +54,17 @@ func forkCmd(cmd, via string) string {
 // forkNG is Kamailio's NG traffic for the call forked to ua-d: an offer
 // per branch, ua-b's answer, the delete of ua-d's branch and the call's.
 func forkNG() []capture.UDP {
-	return []capture.UDP{
-		ng(ngKam, ngRelay1, "o1", forkCmd("offer", "z9b")), ng(ngRelay1, ngKam, "o1", ngOK),
-		ng(ngKam, ngRelay1, "o2", forkCmd("offer", "z9d")), ng(ngRelay1, ngKam, "o2", ngOK),
-		ng(ngKam, ngRelay1, "a1", forkCmd("answer", "z9b")), ng(ngRelay1, ngKam, "a1", ngOK),
-		ng(ngKam, ngRelay1, "b1", forkCmd("delete", "z9d")), ng(ngRelay1, ngKam, "b1", ngOK),
-		ng(ngKam, ngRelay1, "d1", ngCmd("delete")), ng(ngRelay1, ngKam, "d1", ngOK),
-	}
+	return slices.Concat(
+		ngAt(2*time.Second, "o1", forkCmd("offer", "z9b"), ngOK), ngAt(3*time.Second, "o2", forkCmd("offer", "z9d"), ngOK),
+		ngAt(6*time.Second, "a1", forkCmd("answer", "z9b"), ngOK), ngAt(7*time.Second, "b1", forkCmd("delete", "z9d"), ngOK),
+		ngAt(15*time.Second, "d1", ngCmd("delete"), ngOK))
+}
+
+// ngAt is command cmd to relay-1 and its reply, both d after the INVITE.
+func ngAt(d time.Duration, cookie, cmd, reply string) []capture.UDP {
+	us := []capture.UDP{ng(ngKam, ngRelay1, cookie, cmd), ng(ngRelay1, ngKam, cookie, reply)}
+	us[0].At, us[1].At = sipT0.Add(d), sipT0.Add(d)
+	return us
 }
 
 func forkBranch(steps []sipStep, ngs, tap []capture.UDP) map[string]error {
@@ -159,6 +164,15 @@ func TestForkBranchDeleted(t *testing.T) {
 			"no delete of via-branch z9d"},
 		{"branch delete to relay-2", append(without("b1"), ng(ngKam, ngRelay2, "b1", forkCmd("delete", "z9d")), ng(ngRelay1, ngKam, "b1", ngOK)),
 			"no delete of via-branch z9d"},
+		{"branch delete before the answer", append(without("b1"), ngAt(5*time.Second, "b1", forkCmd("delete", "z9d"), ngOK)...),
+			"no delete of via-branch z9d within 2s of the ok to the answer"},
+		{"branch delete 2.1 s after the answer", append(without("b1"), ngAt(8100*time.Millisecond, "b1", forkCmd("delete", "z9d"), ngOK)...),
+			"no delete of via-branch z9d within 2s of the ok to the answer"},
+		{"branch delete after the BYE", append(without("b1"), ngAt(15*time.Second, "b1", forkCmd("delete", "z9d"), ngOK)...),
+			"no delete of via-branch z9d within 2s of the ok to the answer"},
+		{"branch delete ok after the BYE", append(set("b1", true, "d6:result5:errore"), ngAt(15*time.Second, "b2", forkCmd("delete", "z9d"), ngOK)...),
+			"no delete of via-branch z9d that relay-1 replied ok to before the BYE"},
+		{"answer refused", set("a1", true, "d6:result5:errore"), "no ok of relay-1 to the answer of via-branch z9b"},
 		{"answered branch deleted", set("b1", false, forkCmd("delete", "z9b")), "names via-branch z9b, which answered"},
 		{"both branches deleted", append(forkNG(), ng(ngKam, ngRelay1, "b2", forkCmd("delete", "z9b"))), "names via-branch z9b, which answered"},
 		{"one offer", without("o2"), `via-branches ["z9b"], want two`},
@@ -183,9 +197,32 @@ func TestForkBranchDeleted(t *testing.T) {
 		t.Errorf("z9d answered, z9b deleted: failed %v", f)
 	}
 	// The relay refused the branch delete and took the next one.
-	ngs = append(set("b1", true, "d6:result5:errore"), ng(ngKam, ngRelay1, "b2", forkCmd("delete", "z9d")), ng(ngRelay1, ngKam, "b2", ngOK))
+	ngs = append(set("b1", true, "d6:result5:errore"), ngAt(12*time.Second, "b2", forkCmd("delete", "z9d"), ngOK)...)
 	if f := forkBranch(forkSteps(), ngs, nil); len(f) > 0 {
 		t.Errorf("z9d deleted again after a refusal: failed %v", f)
+	}
+	// Kamailio sent the branch delete again, and the relay's ok to the first
+	// one came after the BYE.
+	ngs = append(without("b1"), ngAt(7*time.Second, "b1", forkCmd("delete", "z9d"), ngOK)...)
+	ngs[len(ngs)-1].At = sipT0.Add(15 * time.Second)
+	ngs = append(ngs, ngAt(8*time.Second, "b2", forkCmd("delete", "z9d"), ngOK)...)
+	if f := forkBranch(forkSteps(), ngs, nil); len(f) > 0 {
+		t.Errorf("z9d deleted twice, the first ok late: failed %v", f)
+	}
+	// The answer or the relay's ok to it was lost on the way, and Kamailio
+	// sent the answer again 1.5 s later.
+	again := append(without("a1"), ngAt(5500*time.Millisecond, "a1", forkCmd("answer", "z9b"), ngOK)...)
+	again = append(again, ngAt(7*time.Second, "a1", forkCmd("answer", "z9b"), ngOK)...)
+	ngs = slices.DeleteFunc(again, func(u capture.UDP) bool { return bytes.HasPrefix(u.Payload, []byte("b1 ")) })
+	ngs = append(ngs, ngAt(7900*time.Millisecond, "b1", forkCmd("delete", "z9d"), ngOK)...)
+	if f := forkBranch(forkSteps(), ngs, nil); len(f) > 0 {
+		t.Errorf("the ok to the answer lost: failed %v", f)
+	}
+	ngs = slices.DeleteFunc(ngs, func(u capture.UDP) bool {
+		return u.At.Equal(sipT0.Add(5500*time.Millisecond)) && u.Src == ngRelay1
+	})
+	if f := forkBranch(forkSteps(), ngs, nil); len(f) > 0 {
+		t.Errorf("the answer lost: failed %v", f)
 	}
 	// Neither a re-INVITE's answer nor the call's delete names a via-branch.
 	ngs = append(forkNG(), ng(ngKam, ngRelay1, "a2", ngCmd("answer")), ng(ngRelay1, ngKam, "a2", ngOK))
