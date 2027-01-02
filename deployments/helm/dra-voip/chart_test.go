@@ -228,7 +228,9 @@ func TestInstallGuards(t *testing.T) {
 		"--set-json", `relay.tolerations=[{"operator":"Exists"},{"key":"media","operator":"Equal","value":"true","effect":"NoExecute","tolerationSeconds":1000000}]`)...)
 	// The limits of huge pages and devices equal their requests; those of kubernetes.io names need not.
 	mustRender(t, append(relays, "--set-json", `relay.resources={"requests":{"hugepages-2Mi":"4Mi","example.com/nic":1,"example.kubernetes.io/nic":"500m"},"limits":{"hugepages-2Mi":"4096Ki","example.com/nic":"1000m"}}`)...)
-	mustRender(t, append(relays, "--set-json", `relay.tolerations=[{"key":"example.com/media","operator":"Gt","value":"-5"}]`)...)
+	// A key's name and a value may have 63 characters, these too.
+	name := "A_B." + strings.Repeat("c", 58) + "D"
+	mustRender(t, append(relays, "--set-json", `relay.tolerations=[{"key":"example.com/media","operator":"Gt","value":"-5"},{"key":"example.com/`+name+`","value":"`+name+`"}]`)...)
 	// A null is a field that is not set.
 	mustRender(t, append(relays, "--set-json", `relay.tolerations=[{"key":"media","operator":null,"value":null,"effect":null,"tolerationSeconds":null}]`)...)
 	if _, err := render(t, "--kube-version", "v1.37.0"); err != nil {
