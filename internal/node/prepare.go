@@ -368,8 +368,10 @@ func (n *Node) grant(ctx context.Context, body reconcile.Body) error {
 		return fmt.Errorf("%w: counter %s in table inet %s: %w", reconcile.ErrRetry, nftcount.MediaCounter(body.Block), nftcount.Table, err)
 	}
 	in, err := n.Reconcile.Relax(ctx, reconcile.Grant, body, func(eo *v1alpha1.EndpointOwnership) error {
-		if !listed(eo, body.Block) {
+		if !offers(eo, body.Block) {
 			n.withhold(body.Block)
+		}
+		if !listed(eo, body.Block) {
 			return fmt.Errorf("%w: %s: record %s does not list block %s", reconcile.ErrRetry, BlockNotAvailable, eo.Name, body.Block)
 		}
 		if retires(eo, body.Block) {

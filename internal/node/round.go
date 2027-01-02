@@ -83,7 +83,7 @@ func (n *Node) reconcileRound(ctx context.Context) error {
 // publication. A record the API server does not have is nil. Available
 // blocks are published Frozen unless the table ran and neither freezes
 // the record nor isolates its blocks, and one that the record does not
-// list is noted for it.
+// offer is noted for it.
 func (n *Node) judge(ctx context.Context) (eo *v1alpha1.EndpointOwnership, e reconcile.External, l reconcile.Local, d reconcile.Decision, err error) {
 	defer func() { n.frozen.Store(err != nil || frozen(d) || isolation(d) != 0) }()
 	gctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
@@ -106,7 +106,7 @@ func (n *Node) judge(ctx context.Context) (eo *v1alpha1.EndpointOwnership, e rec
 		// A Retired block is not published, and a note of it at each
 		// check could keep RetireBlocks from dropping the others.
 		blocks = slices.DeleteFunc(blocks, func(b state.NamedBlock) bool { return b.State == "Retired" })
-		n.withhold(notListed(eo, blocks)...)
+		n.withhold(notOffered(eo, blocks)...)
 		return err
 	})
 	if err != nil {

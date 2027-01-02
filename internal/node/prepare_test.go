@@ -371,31 +371,47 @@ func TestPrepareRecordUnreadPublishesFrozen(t *testing.T) {
 	}
 }
 
-// A Prepare refused because the record does not list the block publishes it
-// Frozen, until RetireBlocks finds it listed again.
-func TestPrepareUnlistedPublishesFrozen(t *testing.T) {
-	tn, pb, other, taints := publishAvailable(t)
-	eo := tn.record()
-	tn.unlist(testBlock)
-	if _, err := tn.prepare(t); err == nil || !strings.Contains(err.Error(), "does not list block") {
-		t.Fatalf("Prepare = %v, want the block not listed", err)
-	}
-	if want := (taintsPlugin{testBlock: "Frozen", other: ""}); !maps.Equal(taints, want) {
-		t.Errorf("published taints %v, want %v", taints, want)
-	}
-	tn.restore(eo)
-	if err := tn.RetireBlocks(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	pb.republish(t, tn)
-	if want := (taintsPlugin{testBlock: "", other: ""}); !maps.Equal(taints, want) {
-		t.Errorf("published taints %v once listed again, want %v", taints, want)
+// A Prepare refused because the record does not list the block, or retires
+// it, publishes it Frozen, until RetireBlocks finds it offered again.
+func TestPrepareNotOfferedPublishesFrozen(t *testing.T) {
+	for why, take := range map[string]func(*testNode){
+		"does not list block": func(tn *testNode) { tn.unlist(testBlock) },
+		"is retired":          func(tn *testNode) { tn.retireBlock(testBlock) },
+	} {
+		t.Run(why, func(t *testing.T) {
+			tn, pb, other, taints := publishAvailable(t)
+			eo := tn.record()
+			take(tn)
+			if _, err := tn.prepare(t); err == nil || !strings.Contains(err.Error(), why) {
+				t.Fatalf("Prepare = %v, want %q", err, why)
+			}
+			if want := (taintsPlugin{testBlock: "Frozen", other: ""}); !maps.Equal(taints, want) {
+				t.Errorf("published taints %v, want %v", taints, want)
+			}
+			tn.restore(eo)
+			if err := tn.RetireBlocks(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			pb.republish(t, tn)
+			if want := (taintsPlugin{testBlock: "", other: ""}); !maps.Equal(taints, want) {
+				t.Errorf("published taints %v once offered again, want %v", taints, want)
+			}
+		})
 	}
 }
 
-// A full publication has a block that the record does not list Frozen as
-// soon as the record is checked, before RetireBlocks compares the list.
-func TestPublishUnlistedBeforeRetireBlocks(t *testing.T) {
+// retireBlock has the record retire block.
+func (tn *testNode) retireBlock(block string) {
+	eo := tn.record()
+	for i, b := range eo.Spec.Blocks {
+		eo.Spec.Blocks[i].Retired = b.Retired || b.Name == block
+	}
+	tn.restore(eo)
+}
+
+// A full publication has a block that the record does not offer Frozen as
+// soon as the record is checked, before RetireBlocks compares the blocks.
+func TestPublishNotOfferedBeforeRetireBlocks(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		check func(*testing.T, *testNode, *publication)
@@ -416,14 +432,16 @@ func TestPublishUnlistedBeforeRetireBlocks(t *testing.T) {
 			pb.republish(t, tn)
 		}, ""},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			tn, pb, other, taints := publishAvailable(t)
-			tn.unlist(other)
-			c.check(t, tn, pb)
-			if want := (taintsPlugin{testBlock: c.want, other: "Frozen"}); !maps.Equal(taints, want) {
-				t.Errorf("published taints %v, want %v", taints, want)
-			}
-		})
+		for how, take := range map[string]func(*testNode, string){"not listed": (*testNode).unlist, "retired": (*testNode).retireBlock} {
+			t.Run(c.name+" "+how, func(t *testing.T) {
+				tn, pb, other, taints := publishAvailable(t)
+				take(tn, other)
+				c.check(t, tn, pb)
+				if want := (taintsPlugin{testBlock: c.want, other: "Frozen"}); !maps.Equal(taints, want) {
+					t.Errorf("published taints %v, want %v", taints, want)
+				}
+			})
+		}
 	}
 }
 
