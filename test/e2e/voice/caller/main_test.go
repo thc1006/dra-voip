@@ -17,7 +17,10 @@ limitations under the License.
 package main
 
 import (
+	"context"
 	"math/rand/v2"
+	"net"
+	"net/netip"
 	"testing"
 	"time"
 )
@@ -45,6 +48,7 @@ func TestJudge(t *testing.T) {
 		{"one reply", &caller{}, reply(0, 36), 8000, false},
 		{"second reply cut short", &caller{}, short[:35], 8000, false},
 		{"peer hung up", &caller{rep: report{PeerBye: 1}}, short, 1050, false},
+		{"failed write", &caller{rep: report{Unsent: 1}}, short, 1050, false},
 		{"long with sound", &caller{length: time.Minute}, append(reply(0, 6), reply(320, 250)...), 5400, true},
 		{"long with sound that ends", &caller{length: time.Minute}, short, 1950, false},
 		{"long with a gap", &caller{length: time.Minute}, append(short[:36:36], reply(1950, 30)...), 2600, false},
@@ -71,5 +75,21 @@ func TestInterruptAfterTalk(t *testing.T) {
 	}
 	if n := len(c.rep.Barges); n != 1 {
 		t.Errorf("%d interruptions kept, want the one that talk could take", n)
+	}
+}
+
+// TestFailedWrite has talk send from a closed socket.
+func TestFailedWrite(t *testing.T) {
+	conn, err := net.ListenUDP("udp4", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	c := caller{rtp: conn}
+	c.talk(ctx, netip.MustParseAddrPort("127.0.0.1:9"))
+	if len(c.rep.Sent) != 0 || c.rep.Unsent == 0 {
+		t.Errorf("%d packets sent and %d not, want none and some", len(c.rep.Sent), c.rep.Unsent)
 	}
 }
