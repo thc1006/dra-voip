@@ -69,7 +69,17 @@ func TestPodCgroupForms(t *testing.T) {
 	if got := PodUIDsInCgroup(nested); !slices.Equal(got, []string{uidOther, uidKind}) {
 		t.Errorf("%q: got %q", nested, got)
 	}
+	// cgroup v1 has a line for each controller.
+	if got := PodUIDsInCgroup("5:cpu:/kubepods/pod" + uidOther + "\n4:pids:/kubepods/pod" + uidKind + "\n"); !slices.Equal(got, []string{uidOther, uidKind}) {
+		t.Errorf("two lines: got %q", got)
+	}
 	for _, line := range []string{
+		"pod" + uidOther,
+		"0::/kubepods/pod" + uidOther + "0/" + cidOther,
+		"0::/kubepods/pod" + uidOther[:35] + "g/" + cidOther,
+		"0::/kubepods/pod" + uidOther[:35] + "./" + cidOther,
+		"0::/kubepods.slice/kubepods-besteffort-pod" + systemd(uidOther) + "/cri-containerd-" + cidOther + ".scope",
+		"0::/kubepods.slice/abc" + systemd(uidOther) + ".slice/cri-containerd-" + cidOther + ".scope",
 		"0::/kubepods/pod" + uidOther + "-extra/" + cidOther,
 		"0::/kubepods/" + uidOther + "/" + cidOther,
 		"0::/kubepods/xpod" + uidOther + "/" + cidOther,
