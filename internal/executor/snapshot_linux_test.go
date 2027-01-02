@@ -17,6 +17,7 @@ limitations under the License.
 package executor
 
 import (
+	"errors"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -81,7 +82,8 @@ func TestSnapshot(t *testing.T) {
 }
 
 // A failed read is the error of each tick until the next read, so that Run
-// does not log it at each read. A conflict with the node's write is none.
+// does not log it at each read. So is a failed write, but not a conflict with
+// the node's.
 func TestSnapshotError(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e, ctl, api := applier(t)
@@ -97,6 +99,11 @@ func TestSnapshotError(t *testing.T) {
 		time.Sleep(snapshotEvery)
 		if err := e.Snapshot(t.Context()); err != nil {
 			t.Errorf("Snapshot with a conflict = %v, want nil", err)
+		}
+		api.epochErr = errors.New("etcdserver: request timed out")
+		time.Sleep(snapshotEvery)
+		if err := e.Snapshot(t.Context()); !errors.Is(err, api.epochErr) {
+			t.Errorf("Snapshot = %v, want %v", err, api.epochErr)
 		}
 	})
 }
