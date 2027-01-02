@@ -300,6 +300,55 @@ func (c *caller) stay(ack sipua.Msg) {
 // replyFrames is the length of the gateway's default tone in packets.
 const replyFrames = 30
 
+// interruptions returns the runs of loud packets that were sent with one SSRC
+// and no gap.
+func (r *report) interruptions() [][]sent {
+	var runs [][]sent
+	var last sent
+	for _, p := range r.Sent {
+		if p.Loud && (!last.Loud || p.SSRC != last.SSRC || p.Seq != last.Seq+1) {
+			runs = append(runs, nil)
+		}
+		if p.Loud {
+			runs[len(runs)-1] = append(runs[len(runs)-1], p)
+		}
+		last = p
+	}
+	return runs
+}
+
+// secondReply counts the packets of the reply to the first interruption, one
+// that came twice once. Its marker comes after the three loud packets that
+// interrupt the gateway and before the next interruption. All replies have one
+// SSRC, and the timestamps of each have no gap.
+func (r *report) secondReply() int {
+	loud := r.interruptions()
+	first := slices.IndexFunc(r.Got, func(g got) bool { return g.Marker })
+	if first < 0 || len(loud) == 0 || len(loud[0]) < 3 {
+		return 0
+	}
+	opening, start := r.Got[first], got{}
+	seen := map[uint16]bool{}
+	for _, g := range r.Got[first+1:] {
+		if len(loud) > 1 && g.At >= loud[1][0].At {
+			break
+		}
+		if g.SSRC != opening.SSRC || g.At < loud[0][2].At || g.Marker && g.Seq == opening.Seq {
+			continue
+		}
+		if g.Marker && len(seen) == 0 {
+			start = g
+		}
+		if g.Marker && g.Seq != start.Seq {
+			break
+		}
+		if start.Marker && g.TS-start.TS == uint32(g.Seq-start.Seq)*inject.Samples {
+			seen[g.Seq] = true
+		}
+	}
+	return len(seen)
+}
+
 // judge returns what was missing from a call that was hung up. Every call has
 // to have sent all its RTP packets, and needs replyFrames packets of the reply
 // to its first interruption. One with c.length also needs sound until its end,
@@ -312,16 +361,7 @@ func (c *caller) judge() error {
 	if c.rep.Unsent != 0 {
 		return fmt.Errorf("%d RTP packets could not be sent", c.rep.Unsent)
 	}
-	starts, second := 0, 0
-	for _, g := range c.rep.Got {
-		if g.Marker {
-			starts++
-		}
-		if starts == 2 {
-			second++
-		}
-	}
-	if second < replyFrames {
+	if second := c.rep.secondReply(); second < replyFrames {
 		return fmt.Errorf("heard %d packets of the reply to the first interruption, want %d", second, replyFrames)
 	}
 	if c.length == 0 || c.lost {
@@ -357,14 +397,8 @@ func times(packets []got) []int64 {
 func (c *caller) heardTwo() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	starts, n := 0, 0
-	for _, g := range c.rep.Got {
-		if g.Marker {
-			starts, n = starts+1, 0
-		}
-		n++
-	}
-	return starts >= 2 && n >= replyFrames && time.Now().UnixNano()-c.rep.Got[len(c.rep.Got)-1].At > int64(150*time.Millisecond)
+	n := len(c.rep.Got)
+	return n > 0 && time.Now().UnixNano()-c.rep.Got[n-1].At > int64(150*time.Millisecond) && c.rep.secondReply() >= replyFrames
 }
 
 // talk sends a frame every 20 ms. An interruption moves the clock of the
