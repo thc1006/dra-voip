@@ -107,6 +107,109 @@ func TestAddBlockRelayUnlisted(t *testing.T) {
 	}
 }
 
+// add-block refuses a missing block with a relay on any node but the owner's.
+// Once the record has the block, only one on a node that never owned it fails.
+func TestAddBlockRelayElsewhere(t *testing.T) {
+	for _, c := range []struct {
+		name, node, phase string
+		has               int // blocks of the plan in the record before
+		refuse            bool
+	}{
+		{"on the owner", "worker-a", "Serving", 0, false},
+		{"on another node", "worker-c", "Serving", 0, true},
+		{"on another node, quarantined", "worker-c", "Quarantined", 0, true},
+		{"on another node, without a phase", "worker-c", "", 0, true},
+		{"on another node, ended", "worker-c", "Ended", 0, false},
+		{"on an earlier owner", "worker-b", "Serving", 0, true},
+		{"on an earlier owner, block in the record", "worker-b", "Serving", 1, false},
+		{"on an earlier owner, no block missing", "worker-b", "Serving", 4, false},
+		{"on another node, no block missing", "worker-c", "Serving", 4, true},
+	} {
+		out, f := labCluster(t)
+		planned := out.Records[0].Blocks
+		r := f.records[recA]
+		r.Owners = []Owner{{MachineUUID: uuidB, NodeName: "worker-b", Incarnation: 1, Reason: "enroll"},
+			{MachineUUID: uuidA, NodeName: "worker-a", Incarnation: 2, Reason: "transfer", FencingRef: "t-1"}}
+		r.Blocks = slices.Clone(planned[:c.has])
+		re := v1alpha1.RelayEpoch{Spec: v1alpha1.RelayEpochSpec{Node: c.node, Block: planned[0].Name}}
+		re.Status.Node.Phase = c.phase
+		f.relays = []v1alpha1.RelayEpoch{re}
+		added, err := AddBlock(t.Context(), f, nil, nil, out, recA)
+		if want := "node " + c.node + ", which does not own the record"; c.refuse && (err == nil || !strings.Contains(err.Error(), want) || f.updates != 0) {
+			t.Errorf("%s: %v, %d updates; want nothing written and an error with %q", c.name, err, f.updates, want)
+		}
+		if !c.refuse && (err != nil || len(added) != len(planned)-c.has) {
+			t.Errorf("%s: added %d blocks, %v; want %d", c.name, len(added), err, len(planned)-c.has)
+		}
+	}
+}
+
+// On the owner's node, add-block refuses a missing block with a relay of an
+// incarnation at which another machine owned the record, or of a later one
+// than the last owner's.
+func TestAddBlockRelayEarlierMachine(t *testing.T) {
+	for _, c := range []struct {
+		name, earlier string // the machine at incarnation 1
+		incarnation   int64
+		has           int    // blocks of the plan in the record before
+		want          string // in the error, "" for none
+	}{
+		{"of the last owner", uuidB, 2, 0, ""},
+		{"of an earlier machine", uuidB, 1, 0, "machine " + uuidB + " of node worker-a, which does not own the record"},
+		{"of the same machine before", uuidA, 1, 0, ""},
+		{"of an earlier machine, no block missing", uuidB, 1, 4, ""},
+		{"of a later incarnation", uuidB, 3, 0, "at incarnation 3, later than the last owner's: reenroll the record first"},
+	} {
+		out, f := labCluster(t)
+		planned := out.Records[0].Blocks
+		r := f.records[recA]
+		r.Owners = []Owner{{MachineUUID: c.earlier, NodeName: "worker-a", Incarnation: 1, Reason: "enroll"},
+			{MachineUUID: uuidA, NodeName: "worker-a", Incarnation: 2, Reason: "transfer", FencingRef: "t-1"}}
+		r.Blocks = slices.Clone(planned[:c.has])
+		f.relays = []v1alpha1.RelayEpoch{{Spec: v1alpha1.RelayEpochSpec{Node: "worker-a", Block: planned[0].Name, Incarnation: c.incarnation}}}
+		added, err := AddBlock(t.Context(), f, nil, nil, out, recA)
+		if c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want) || f.updates != 0) {
+			t.Errorf("%s: %v, %d updates; want nothing written and an error with %q", c.name, err, f.updates, c.want)
+		}
+		if c.want == "" && (err != nil || len(added) != len(planned)-c.has) {
+			t.Errorf("%s: added %d blocks, %v; want %d", c.name, len(added), err, len(planned)-c.has)
+		}
+	}
+}
+
+// After a restore, add-block puts back the blocks of a node's own relays once
+// the record has the owner that the node reports.
+func TestAddBlockAfterRestore(t *testing.T) {
+	for _, gone := range []bool{false, true} {
+		for _, started := range []int64{3, 5} { // incarnation of the relay
+			out, f := labCluster(t)
+			planned, r := out.Records[0].Blocks, f.records[recA]
+			node := r.Owners[0].NodeName
+			f.system[node] = uuidA
+			f.relays = []v1alpha1.RelayEpoch{{Spec: v1alpha1.RelayEpochSpec{Node: node, Block: planned[0].Name, Incarnation: started}}}
+			var err error
+			if gone {
+				delete(f.records, recA)
+				f.reports = map[string][]string{node: {endpoint.EnrollReport(recA, uuidA, 5)}}
+				err = Enroll(t.Context(), f, EnrollOptions{Realm: r.Realm, LocalIP: r.LocalIP, Node: node, MachineUUID: uuidA, Incarnation: 5})
+			} else {
+				if _, err := AddBlock(t.Context(), f, nil, nil, out, recA); err == nil {
+					t.Errorf("relay at %d, before the reenroll: no error", started)
+				}
+				o := ReenrollOptions{Realm: r.Realm, LocalIP: r.LocalIP, Node: node, MachineUUID: uuidA, Incarnation: 5}
+				f.report(o)
+				_, err = Reenroll(t.Context(), f, o)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if added, err := AddBlock(t.Context(), f, nil, nil, out, recA); err != nil || len(added) != len(planned) {
+				t.Errorf("record gone %t, relay at %d: added %d blocks, %v; want %d", gone, started, len(added), err, len(planned))
+			}
+		}
+	}
+}
+
 // add-block returns the error of each call that fails, and writes no block
 // after one that fails before the write.
 func TestAddBlockCallFails(t *testing.T) {
@@ -249,6 +352,16 @@ func TestAddBlockLooksAfterWrite(t *testing.T) {
 // A relay that is found only after the write fails add-block too, beside a
 // collision, and again when it is run again.
 func TestAddBlockRelayAfterWrite(t *testing.T) {
+	t.Run("on a new block", func(t *testing.T) {
+		out, f := labCluster(t)
+		f.meddle = func(f *fakeClient) {
+			f.relays = []v1alpha1.RelayEpoch{{Spec: v1alpha1.RelayEpochSpec{Node: "worker-b", Block: labA1}}}
+		}
+		added, err := AddBlock(t.Context(), f, nil, nil, out, recA)
+		if want := "run again, add-block does not report a relay of an earlier owner: RelayEpoch"; err == nil || !strings.Contains(err.Error(), want) || len(added) == 0 {
+			t.Errorf("added %d blocks, %v; want them added and an error with %q", len(added), err, want)
+		}
+	})
 	for _, collides := range []bool{false, true} {
 		out, f := sharedCluster(t)
 		f.meddle = func(f *fakeClient) {
@@ -261,7 +374,7 @@ func TestAddBlockRelayAfterWrite(t *testing.T) {
 			f.relays = []v1alpha1.RelayEpoch{{Spec: v1alpha1.RelayEpochSpec{Node: "worker-b", Block: "ep-gone"}}}
 		}
 		added, err := AddBlock(t.Context(), f, nil, nil, out, recA)
-		if err == nil || !strings.Contains(err.Error(), "the check for relays after the write failed: ") || !strings.Contains(err.Error(), "ep-gone") {
+		if err == nil || !strings.Contains(err.Error(), "the check for relays after the write failed; ") || !strings.Contains(err.Error(), "ep-gone") {
 			t.Errorf("collides %t: %v, want an error with ep-gone", collides, err)
 		}
 		if err != nil && strings.Contains(err.Error(), "the check for collisions after the write failed: ") != collides {

@@ -1516,6 +1516,20 @@ to the same machine.*
    `node <node> has a relay on block <block>, which neither a record nor the plan has` means that
    the plan lacks a block that is in use: add it to the inventory and go back to step 3.
 
+   `node <node>, which does not own the record, has a relay on its block <block>` means that
+   the block is in use on another node. For a relay of an earlier machine under the owner's
+   node name, it starts with `machine <UUID> of node <node>`. Wait until the relay has ended.
+   If that machine is not coming back, fence it as step 1 of
+   [Transferring an address](#transferring-an-address-to-a-new-machine) says, and then delete
+   the RelayEpoch that the message names, as cluster-admin. Do this for every relay that the
+   message names, also when it says that the new blocks are in the record: `add-block` run
+   again does not report a relay of an earlier owner. *Not yet run from this guide.*
+
+   `node <node> has a relay on block <block> at incarnation <n>, later than the last owner's`
+   means that the record still has an older owner: reenroll it as step 1 says, and run
+   `add-block` again. If the relay's machine is fenced, delete the RelayEpoch as cluster-admin
+   instead. *Not yet run from this guide.*
+
 Add a new block only once `add-block` has succeeded for every record.
 
 ## Replacing blocks after a restart of Kamailio
