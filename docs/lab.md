@@ -474,6 +474,9 @@ labctl prints `labctl: ` and the error, and exits 1. A step that failed can be r
 | `needs-revert: run ... left the lab to revert` in a run's precheck | `lab.sh run revert`. |
 | `lab.sh` exits 6 | ssh dropped; the job goes on. `lab.sh status <ID>`. |
 | `lstat /run/netns/dravoip-lab-injector: permission denied` | An `up` of an older labctl made `/run/netns` 0700. `sudo chmod 0755 /run/netns`, then the step again. |
+| `INVALID` as the verdict of a run | The run was voided and does not judge the case. `verdict.json` of the variant, or the `run.json` that has the verdict, gives the reason. Run it again once, into a new directory, as [docs/acceptance.md](acceptance.md) allows. |
+| `a formal attempt needs: ...` from the G3 runner | No run was made. Set what the message names, as [the G3 runner](#the-g3-runner) describes, and start the attempt again. |
+| `precondition/kernel-module: sch_netem not loaded` | `sudo modprobe sch_netem` on the lab host, then the run again. |
 | `lab.sh status` prints `unknown` | The job left no record of its end. Take the lab as unfinished: `revert`, or `down` and `up`. |
 
 ### Revert, rebuild and removal
