@@ -939,7 +939,8 @@ func TestMarkLostRestarted(t *testing.T) {
 }
 
 // A recovery of a lost record takes the relays that drain or have ended and
-// that no SetAuthority names, but none that one names.
+// that no SetAuthority names, and those that an acknowledged one names, but
+// no registered one.
 func TestMarkLostRecovered(t *testing.T) {
 	e, _, api := applier(t)
 	named, gone := api.epochs[0], api.epochs[0]
@@ -964,8 +965,8 @@ func TestMarkLostRecovered(t *testing.T) {
 	if err := e.Recover(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if r, err := e.Load(); err != nil || !slices.Equal(r.Unmarked, []string{"claim-0:" + epoch}) {
-		t.Errorf("record %+v, %v; want claim-0 alone in Unmarked", r, err)
+	if r, err := e.Load(); err != nil || !slices.Equal(r.Unmarked, []string{"claim-2:" + epoch, "claim-0:" + epoch}) {
+		t.Errorf("record %+v, %v; want claim-2 and claim-0 in Unmarked", r, err)
 	}
 	_ = e.reconcile(t.Context())
 	if a, b := api.epochs[0].Status.Kamailio, api.epochs[2].Status.Kamailio; a.Candidate || !b.Candidate {
