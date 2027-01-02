@@ -174,6 +174,19 @@ nothing, so it drops the callee's 200 OK ([M07](cases/g3.md#m07)). The relay get
 for the call and can keep its session and ports. New calls get 503 until the executor has
 opened Kamailio again.
 
+## New calls can fail for a minute after the API server is back
+
+If Kamailio's container restarts while the API server is down, new calls get 503 until the
+executor has reached the API server again and has opened Kamailio ([M07](cases/g3.md#m07)).
+The executor uses the API server's Service address, and kube-proxy on Kamailio's node can take
+about a minute to put the API server back behind it. In six lab runs the API server was down
+for 27 seconds. The first new call completed 59 and 61 seconds after its start in two of them,
+and after 12 to 17 seconds in the other four. In the two slow runs kube-proxy's watch of
+EndpointSlices had ended with `too old resource version`, and client-go, whose wait between
+retries had grown during the outage, listed them again about 50 seconds later. After a longer
+outage the delay can be longer: that wait can grow to almost 60 seconds, and it can come
+twice, before kube-proxy reconnects and before it lists again.
+
 ## Kamailio has no liveness probe
 
 Kamailio's container has a readiness probe but no liveness probe
