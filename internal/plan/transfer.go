@@ -45,9 +45,10 @@ type TransferOptions struct {
 // acknowledges the record's conflicts in the same write. It refuses while
 // a Pod uses one of those claims or a relay Pod of those blocks on the old
 // node is still in the API, or a node reports the record at a later
-// incarnation than its last owner's, or at the same one for another machine.
-// Run again with the same fencing reference, it appends nothing, and fails on
-// conflicts that came since.
+// incarnation than its last owner's, or at the same one for another machine,
+// or the record has an OlderOwner conflict that is not acknowledged. Run again
+// with the same fencing reference, it appends nothing, and fails on conflicts
+// that came since.
 func Transfer(ctx context.Context, c Client, o TransferOptions) (Ack, error) {
 	if o.Statement == "" {
 		return Ack{}, errors.New("a transfer needs the statement that the old machine has no other copy")
@@ -94,6 +95,10 @@ func Transfer(ctx context.Context, c Client, o TransferOptions) (Ack, error) {
 		default:
 			if err := reportedLater(ctx, c, name, last.MachineUUID, last.Incarnation); err != nil {
 				return Ack{}, err
+			}
+			if len(r.OlderOwner) > 0 {
+				return Ack{}, fmt.Errorf("%s has an OlderOwner conflict of node %s: reenroll it on that node first, "+
+					"or, if its machine is fenced and cannot come back, run ack-conflicts", name, r.OlderOwner[len(r.OlderOwner)-1].NodeName)
 			}
 			var blocks []string
 			for _, b := range r.Blocks {

@@ -82,8 +82,9 @@ and incarnation that the node reports in its log and in a ReenrollNeeded Event
 on its Node. It checks that the UUID is the Node's systemUUID and that the
 node sent such an Event with these values. When the record's last owner is
 another machine, REF names the record of that one's fencing. The same write
-acknowledges the record's conflicts. Run again, it writes nothing, and fails
-if the record has more conflicts since.
+acknowledges the record's conflicts; it refuses while another machine has an
+OlderOwner conflict that is not acknowledged. Run again, it writes nothing,
+and fails if the record has more conflicts since.
 
 preflight checks a cluster before dra-voip is installed or upgraded, running
 a copy of itself on each node: with podman exec in the kind node container,
@@ -147,7 +148,8 @@ hypervisor's destroy, and TEXT states that it has no other copy. Back to the
 same machine, TEXT alone will do; each further transfer needs a new REF. It
 retires the claims the old node's relays held in the record's blocks, refuses
 while a Pod uses one, and acknowledges the record's conflicts in the same
-write.
+write, except an OlderOwner conflict: it refuses until the record is
+reenrolled or ack-conflicts has acknowledged that one.
 
 clear-holder creates a HolderRelease that asks the dra-voip-node of NODE to
 clear the claim UID holding the block DEVICE, for when kubelet will never

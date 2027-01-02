@@ -100,6 +100,11 @@ func recordOf(eo *v1alpha1.EndpointOwnership) *Record {
 	for _, o := range s.Owners {
 		r.Owners = append(r.Owners, Owner(o))
 	}
+	for i, x := range eo.Status.Conflicts {
+		if int64(i) >= s.ConflictAck && x.Reason == endpoint.OlderOwner {
+			r.OlderOwner = append(r.OlderOwner, x)
+		}
+	}
 	for _, b := range eo.Status.RetiredBlocks {
 		r.RetiredClean[b.Name] = b.Clean
 	}

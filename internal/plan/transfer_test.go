@@ -22,6 +22,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 const fencing = "virsh destroy lab-w1 at 2026-12-09T13:00:00Z"
@@ -168,6 +170,20 @@ func TestTransferSameReference(t *testing.T) {
 		if got := f.records[recA].Owners; err != nil || !a.Appended || len(got) != 3 || got[2].Incarnation != 3 {
 			t.Errorf("after %s: %+v, %v, owners %+v; want a third owner at incarnation 3", name, a, err, got)
 		}
+	}
+}
+
+// A transfer writes nothing while an OlderOwner conflict is not acknowledged.
+func TestTransferOlderOwner(t *testing.T) {
+	f := transferCluster(t)
+	f.records[recA].OlderOwner = []v1alpha1.Conflict{{NodeName: "worker-c"}}
+	want := "OlderOwner conflict of node worker-c"
+	if _, err := Transfer(t.Context(), f, toB(fencing)); err == nil || !strings.Contains(err.Error(), want) || f.updates != 0 {
+		t.Errorf("Transfer: %v, %d updates; want nothing written and an error with %q", err, f.updates, want)
+	}
+	f.records[recA].OlderOwner = nil
+	if a, err := Transfer(t.Context(), f, toB(fencing)); err != nil || !a.Appended {
+		t.Errorf("once acknowledged: %+v, %v; want it appended", a, err)
 	}
 }
 
