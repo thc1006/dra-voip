@@ -956,7 +956,7 @@ After the three attempts of a formal series, give the same `g3run` their `-evide
 the order of the attempts. For an attempt that was run again, give the directory of the rerun.
 
 ```
-~/g3run audit-series -series=1 K06 $HOME/g3-formal-1 $HOME/g3-formal-2 $HOME/g3-formal-3
+~/g3run audit-series -series=1 K05 $HOME/g3-formal-1 $HOME/g3-formal-2 $HOME/g3-formal-3
 ```
 
 It prints the verdict of the case and of each case judged from its runs, and exits 0 only if all of
@@ -985,7 +985,7 @@ directory, and says why for each case that it prints no verdict of. It takes B01
 refuse a stage of another commit.
 
 ```
-~/g3run audit-check -commit="$(git rev-parse HEAD)" K06 $HOME/g3-evidence
+~/g3run audit-check -commit="$(git rev-parse HEAD)" K05 $HOME/g3-evidence
 ```
 
 ### The times of X04
