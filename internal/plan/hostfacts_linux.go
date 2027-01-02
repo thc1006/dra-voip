@@ -323,11 +323,15 @@ func processLevel(dir string, args []string) (string, error) {
 	if len(configs) == 0 || slices.Contains(off, "PodSecurity") {
 		return "privileged", nil
 	}
+	config := configs[len(configs)-1]
+	if !filepath.IsAbs(config) {
+		return "", fmt.Errorf("--admission-control-config-file %q is not an absolute path", config)
+	}
 	start, err := startTime(dir)
 	if err != nil {
 		return "", err
 	}
-	return enforceDefault(filepath.Join(dir, "root"), configs[len(configs)-1], start)
+	return enforceDefault(filepath.Join(dir, "root"), config, start)
 }
 
 // pluginNames returns the admission plugins that flag names in args. Like
