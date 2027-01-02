@@ -385,6 +385,52 @@ func TestAuditSeriesDriverLog(t *testing.T) {
 	wantNone(t, dirs, "lists no driver-log")
 }
 
+// A summary without a format may lack the missing list, but not have another
+// one, and all else in it has to be right.
+func TestAuditSeriesMissing(t *testing.T) {
+	const name = "series-2-attempt-1.json"
+	dirs := formalM17(t, oneHead, hold, hold)
+	dir := filepath.Join(dirs[0], "M17")
+	b, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole := string(b)
+	list := regexp.MustCompile(`(?s),\n  "missing": \[\n.*?\n  \]`).FindString(whole)
+	lines := strings.SplitAfter(list, "\n")
+	if len(lines) < 5 {
+		t.Fatalf("%s has no missing list of two runs or more: %q", name, list)
+	}
+	old := strings.Replace(whole, "\"format\": 1,\n  ", "", 1)
+	bare, last := strings.Replace(old, list, "", 1), whole
+	for _, tc := range []struct {
+		name, text string
+		ok         bool
+	}{
+		{"format 1 and no list", strings.Replace(whole, list, "", 1), false},
+		{"no list", bare, true},
+		{"the list", old, true},
+		{"one run less", strings.Replace(old, lines[2], "", 1), false},
+		{"another text", strings.Replace(old, "CPU model", "kernel", 1), false},
+		{"an empty list", strings.Replace(old, list, ",\n  \"missing\": []", 1), false},
+		{"null", strings.Replace(old, list, ",\n  \"missing\": null", 1), false},
+		{"no list and another environment", strings.Replace(bare, `"lab"`, `"kind"`, 1), false},
+		{"no list and timings", strings.Replace(old, list, ",\n  \"timings\": []", 1), false},
+	} {
+		t.Log(tc.name)
+		rewrite(t, dir, last, tc.text, name, "SHA256SUMS")
+		last = tc.text
+		if !tc.ok {
+			wantNone(t, dirs, "is not the summary of its runs")
+			continue
+		}
+		var out strings.Builder
+		if code := run(t.Context(), append([]string{"audit-series", "-series=2", "M17"}, dirs...), &out, t.Output()); code != 0 {
+			t.Errorf("%s: exit status %d and %q, want 0", tc.name, code, out.String())
+		}
+	}
+}
+
 // The plan has to be that of the attempt and its runs, also when all the
 // hashes are right.
 func TestAuditSeriesPlan(t *testing.T) {

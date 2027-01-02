@@ -287,11 +287,18 @@ func auditSummary(a g1.Attempt, dir string, check []byte, stderr io.Writer) (g1.
 		}
 		_, _ = fmt.Fprintf(stderr, "note: without an ID: %s\n", strings.Join(noID, ", "))
 	}
+	bare := s
+	if s.Format == 0 {
+		bare.Missing = nil
+	}
 	want, err := json.MarshalIndent(s, "", "  ")
-	if err != nil {
+	wantBare, berr := json.MarshalIndent(bare, "", "  ")
+	if err := errors.Join(err, berr); err != nil {
 		return s, err
 	}
-	if !bytes.Equal(got, append(want, '\n')) {
+	// Without a format it may lack the missing list, which does not change
+	// the verdict.
+	if !bytes.Equal(got, append(want, '\n')) && !bytes.Equal(got, append(wantBare, '\n')) {
 		return s, fmt.Errorf("%s in %s is not the summary of its runs, which are %s %q", name, dir, s.Verdict, s.Reasons)
 	}
 	sums, err := os.ReadFile(filepath.Join(dir, "SHA256SUMS"))
