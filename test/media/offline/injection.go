@@ -17,6 +17,7 @@ limitations under the License.
 package offline
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
@@ -192,8 +193,9 @@ const forwardGap = 100 * time.Millisecond
 // forwarded judges that the relay of call c, with legs l, sent RTP on to
 // the NAT of direction d's receiver as long as d's sender sent: each of the
 // sender's packets, from the receiver's first one at the NAT, which tells
-// the relay where to send, to gap before the end of call, has one after it
-// within gap. hs is the run's capture health.
+// the relay where to send, to gap before the end of call, has one of them
+// after it within gap. The relay sends a packet on with its sequence number,
+// timestamp and payload. hs is the run's capture health.
 func forwarded(d, c judge.Direction, l judge.Legs, hs []runjson.CaptureHealth, s sights, call judge.Interval, gap time.Duration) judge.Judgment {
 	relay, ua := legTo(l, c, d.To)
 	up, src := legTo(l, c, d.From)
@@ -208,18 +210,27 @@ func forwarded(d, c judge.Direction, l judge.Legs, hs []runjson.CaptureHealth, s
 		return j
 	}
 	learnt := slices.MinFunc(known, func(a, b rtp.Packet) int { return a.At.Compare(b.At) }).At
-	on := packets(s.legs[at], relay, ua)
+	sent, cut := packets(s.legs[from], src, up), lost(hs, from, call, false)
+	// A cut capture may lack the packet that one of the relay's is.
+	on := slices.DeleteFunc(packets(s.legs[at], relay, ua), func(q rtp.Packet) bool {
+		return cut == nil && !slices.ContainsFunc(sent, func(p rtp.Packet) bool {
+			return p.Seq == q.Seq && p.Timestamp == q.Timestamp && bytes.Equal(p.Payload, q.Payload)
+		})
+	})
 	j.Reasons = []string{judge.ObservationInput.Reason(from + " has no RTP from " + d.From + " to send on")}
-	for _, p := range packets(s.legs[from], src, up) {
+	for _, p := range sent {
 		end := p.At.Add(gap)
 		if p.At.Before(call.From) || p.At.Before(learnt) || end.After(call.To) {
 			continue
 		}
 		if !slices.ContainsFunc(on, func(q rtp.Packet) bool { return !q.At.Before(p.At) && !q.At.After(end) }) {
-			j.Result, j.Reasons = judge.Fail, []string{judge.Content(judge.Path).Reason(fmt.Sprintf("the relay sent %s no RTP in the %v from %s, with %s sending", d.To, gap, p.At.Format("15:04:05.000"), d.From))}
+			j.Result, j.Reasons = judge.Fail, []string{judge.Content(judge.Path).Reason(fmt.Sprintf("the relay sent %s no RTP of %s in the %v from %s", d.To, d.From, gap, p.At.Format("15:04:05.000")))}
 			return j
 		}
 		j.Result, j.Reasons = judge.Holds, nil
+	}
+	if cut != nil {
+		j.Result, j.Reasons = judge.Void, cut
 	}
 	return j
 }

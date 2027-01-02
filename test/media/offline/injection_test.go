@@ -17,6 +17,7 @@ limitations under the License.
 package offline
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"net/netip"
@@ -352,56 +353,104 @@ func TestForwarded(t *testing.T) {
 	call := judge.Interval{From: t0, To: t0.Add(5 * time.Second)}
 	type span [2]int // in ms from the connect
 	const sent, none = "", "bridge has no RTP from "
-	silent := func(at string) string { return "sent ua-a no RTP in the 100ms from " + at }
+	silent := func(at string) string { return "sent ua-a no RTP of ua-b in the 100ms from " + at }
 	for _, tc := range []struct {
 		name           string
 		caller, callee span // when each UA sends
 		quiet          span // when the relay sends nothing on
 		cut            bool // the capture
 		direct         bool // ua-b sends to ua-a past the relay
+		echo           bool // the relay sends ua-a's RTP back in place of ua-b's
 		want           judge.Result
 		why            string
 	}{
-		{"all through", span{500, 5000}, span{0, 5000}, span{0, 480}, false, false, judge.Holds, sent},
-		{"a short loss", span{500, 5000}, span{0, 5000}, span{2000, 2080}, false, false, judge.Holds, sent},
-		{"a gap", span{500, 5000}, span{0, 5000}, span{2000, 2140}, false, false, judge.Fail, silent("04:00:02.000")},
-		{"stops", span{500, 5000}, span{0, 5000}, span{4000, 5000}, false, false, judge.Fail, silent("04:00:04.000")},
-		{"nothing sent on", span{500, 5000}, span{0, 5000}, span{0, 5000}, false, false, judge.Fail, silent("04:00:00.500")},
-		{"another sends on", span{500, 5000}, span{0, 5000}, span{0, 5000}, false, true, judge.Fail, silent("04:00:00.500")},
-		{"stops at the BYE", span{500, 5000}, span{0, 5000}, span{4920, 5000}, false, false, judge.Holds, sent},
-		{"the callee pauses", span{500, 5000}, span{0, 2000}, span{2000, 5000}, false, false, judge.Holds, sent},
-		{"a gap in a cut capture", span{500, 5000}, span{0, 5000}, span{2000, 2140}, true, false, judge.Void, "bridge: not ok in run.json"},
-		{"a cut capture", span{500, 5000}, span{0, 5000}, span{}, true, false, judge.Void, "bridge: not ok in run.json"},
-		{"the caller sends nothing", span{}, span{0, 5000}, span{0, 5000}, false, false, judge.Void, none + "ua-a"},
-		{"the callee sends nothing", span{500, 5000}, span{}, span{0, 5000}, false, false, judge.Void, none + "ua-b"},
+		{"all through", span{500, 5000}, span{0, 5000}, span{0, 480}, false, false, false, judge.Holds, sent},
+		{"a short loss", span{500, 5000}, span{0, 5000}, span{2000, 2080}, false, false, false, judge.Holds, sent},
+		{"a gap", span{500, 5000}, span{0, 5000}, span{2000, 2140}, false, false, false, judge.Fail, silent("04:00:02.000")},
+		{"stops", span{500, 5000}, span{0, 5000}, span{4000, 5000}, false, false, false, judge.Fail, silent("04:00:04.000")},
+		{"nothing sent on", span{500, 5000}, span{0, 5000}, span{0, 5000}, false, false, false, judge.Fail, silent("04:00:00.500")},
+		{"another sends on", span{500, 5000}, span{0, 5000}, span{0, 5000}, false, true, false, judge.Fail, silent("04:00:00.500")},
+		{"the caller's comes back", span{500, 5000}, span{0, 5000}, span{0, 480}, false, false, true, judge.Fail, silent("04:00:00.500")},
+		{"stops at the BYE", span{500, 5000}, span{0, 5000}, span{4920, 5000}, false, false, false, judge.Holds, sent},
+		{"the callee pauses", span{500, 5000}, span{0, 2000}, span{2000, 5000}, false, false, false, judge.Holds, sent},
+		{"a gap in a cut capture", span{500, 5000}, span{0, 5000}, span{2000, 2140}, true, false, false, judge.Void, "bridge: not ok in run.json"},
+		{"a cut capture", span{500, 5000}, span{0, 5000}, span{}, true, false, false, judge.Void, "bridge: not ok in run.json"},
+		{"the caller sends nothing", span{}, span{0, 5000}, span{0, 5000}, false, false, false, judge.Void, none + "ua-a"},
+		{"the callee sends nothing", span{500, 5000}, span{}, span{0, 5000}, false, false, false, judge.Void, none + "ua-b"},
 	} {
 		var udps []capture.UDP
 		for ms := range 5000 {
 			if ms%20 != 0 {
 				continue
 			}
-			payload := append([]byte{0x80, 0, 0, byte(ms / 20), 0, 0, byte(ms * 8 >> 8), byte(ms * 8), 0, 0, 0, 7}, make([]byte, 160)...)
+			rtpOf := func(tone byte) []byte {
+				return append([]byte{0x80, 0, 0, byte(ms / 20), 0, 0, byte(ms * 8 >> 8), byte(ms * 8), 0, 0, 0, 7}, bytes.Repeat([]byte{tone}, 160)...)
+			}
+			a, b := rtpOf(1), rtpOf(2)
 			in := func(s span) bool { return s[0] <= ms && ms < s[1] }
-			add := func(d int, src, dst judge.Endpoint) {
+			add := func(d int, src, dst judge.Endpoint, payload []byte) {
 				udps = append(udps, capture.UDP{At: t0.Add(time.Duration(ms+d) * time.Millisecond), Src: src.RTP, Dst: dst.RTP, Payload: payload})
 			}
 			if in(tc.caller) {
-				add(0, l.Caller, l.RelayForCaller)
+				add(0, l.Caller, l.RelayForCaller, a)
 			}
 			if in(tc.callee) {
-				add(0, l.Callee, l.RelayForCallee)
+				add(0, l.Callee, l.RelayForCallee, b)
 			}
 			if tc.direct {
-				add(1, l.Callee, l.Caller)
+				add(1, l.Callee, l.Caller, b)
+			}
+			back := b
+			if tc.echo {
+				back = a
 			}
 			if in(tc.callee) && !in(tc.quiet) {
-				add(1, l.RelayForCaller, l.Caller)
+				add(1, l.RelayForCaller, l.Caller, back)
 			}
 		}
 		hs := health(func(h *runjson.CaptureHealth) { h.Drops.OK = !tc.cut })
 		j := forwarded(judge.Direction{CallID: "c1", From: "ua-b", To: "ua-a"}, c, l, hs, onePoint("bridge", udps), call, forwardGap)
 		if why := strings.Join(j.Reasons, "; "); j.Result != tc.want || !strings.Contains(why, tc.why) || tc.why == "" && why != "" {
 			t.Errorf("%s: %s %q, want %s %q", tc.name, j.Result, why, tc.want, tc.why)
+		}
+	}
+}
+
+// With ua-b's own capture cut, the capture at the NAT still shows that the
+// relay sent none.
+func TestForwardedCutSender(t *testing.T) {
+	ep := func(s string) judge.Endpoint { return judge.Endpoint{RTP: netip.MustParseAddrPort(s)} }
+	l := judge.Legs{Caller: ep("10.77.1.21:4000"), Callee: ep("10.77.0.22:4000"),
+		RelayForCaller: ep("10.77.0.11:20000"), RelayForCallee: ep("10.77.0.11:20002")}
+	c, call := judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}, judge.Interval{From: t0, To: t0.Add(time.Second)}
+	at := func(ms int, src, dst judge.Endpoint, tone byte) capture.UDP {
+		return capture.UDP{At: t0.Add(time.Duration(ms) * time.Millisecond), Src: src.RTP, Dst: dst.RTP,
+			Payload: append([]byte{0x80, 0, 0, 1, 0, 0, 0, 160, 0, 0, 0, 7}, bytes.Repeat([]byte{tone}, 160)...)}
+	}
+	known, sent := at(0, l.Caller, l.RelayForCaller, 1), at(100, l.Callee, l.RelayForCallee, 2)
+	for _, tc := range []struct {
+		name string
+		tone byte // of the relay's packet to ua-a, 0 for none
+		cut  bool
+		want judge.Result
+	}{
+		{"ua-b's", 2, false, judge.Holds},
+		{"ua-a's", 1, false, judge.Fail},
+		{"ua-b's, cut", 2, true, judge.Void},
+		{"ua-a's, cut", 1, true, judge.Void},
+		{"none, cut", 0, true, judge.Fail},
+	} {
+		near := []capture.UDP{known}
+		if tc.tone > 0 {
+			near = append(near, at(101, l.RelayForCaller, l.Caller, tc.tone))
+		}
+		nat, far := onePoint("tap-ua-1", near), onePoint("tap-ua-2", []capture.UDP{sent})
+		s := sights{legs: map[string][]rtp.Leg{"tap-ua-1": nat.legs["tap-ua-1"], "tap-ua-2": far.legs["tap-ua-2"]},
+			hosts: map[string]string{NATHost: "tap-ua-1", "ua-b": "tap-ua-2"}}
+		hs := append(health(func(h *runjson.CaptureHealth) { h.Capture = "tap-ua-1" }),
+			health(func(h *runjson.CaptureHealth) { h.Capture, h.Drops.OK = "tap-ua-2", !tc.cut })...)
+		if j := forwarded(judge.Direction{CallID: "c1", From: "ua-b", To: "ua-a"}, c, l, hs, s, call, forwardGap); j.Result != tc.want {
+			t.Errorf("%s: %s %q, want %s", tc.name, j.Result, j.Reasons, tc.want)
 		}
 	}
 }
