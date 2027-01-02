@@ -36,6 +36,19 @@ for the repeated ones, and `voice-receiver` grades the recording. In the second
 call the gateway is killed in its reply. Started again with the same `-answered`
 directory, it has to refuse the INVITE and send no audio.
 
+### Evict a worker in the middle of a turn
+
+```sh
+python3 -B experimental/voice/check_eviction.py --bin "$B"
+```
+
+With `-eviction`, `voice-worker` takes a SIGTERM as the eviction of its Pod,
+stays up and refuses turns until a POST to `/eviction`. The check sends the
+headers of a turn, then the SIGTERM, and the body only after `/eviction` reports
+the signal. The worker has to answer 503, and the same if it was resumed before
+the body came. A new turn after the resume has to get its 200. There is no Actor
+and no snapshot in this check.
+
 ### Measure an interruption and the pacing
 
 ```sh
