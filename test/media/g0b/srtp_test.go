@@ -319,7 +319,7 @@ func TestJudgeFormalF05(t *testing.T) {
 }
 
 // srtpRunJSON makes the run.json of formalDir in dir one of caseID variant,
-// with the whole captures that path-srtp and path-handshake read.
+// with the whole captures that path-srtp and path-no-handshake read.
 func srtpRunJSON(t *testing.T, dir, caseID, variant string) {
 	t.Helper()
 	f, err := os.Open(filepath.Join(dir, "run.json"))
