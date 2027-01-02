@@ -20,7 +20,11 @@ package kamailiocfg_test
 
 import "testing"
 
-// TestLabSequences connects to the lab.
+// TestLabSequences runs the sequences of #2948 that the test leads on the
+// lab, with the chart's own executor in its dravoip_faults build.
 func TestLabSequences(t *testing.T) {
-	newSeqLab(t)
+	s := newSeqLab(t)
+	s.applied(s.authority().Spec)
+	// A run starts from what the one before leaves.
+	s.run(map[int]seqBody{})
 }

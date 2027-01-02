@@ -19,15 +19,18 @@ limitations under the License.
 package kamailiocfg_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"k8s.io/client-go/rest"
 
@@ -61,6 +64,11 @@ type seqLab struct {
 	// reload is when the last rtpengine.reload came and was answered.
 	reload [2]string
 	out    map[string]*os.File
+
+	lines   map[string][]string // the run's log lines, by container
+	read    map[string]string   // the time of the last line read, by container
+	started string              // the time of Kamailio's first line after a kill
+	allow   func(errs []string) []string
 }
 
 // newSeqLab returns the lab that DRAVOIP_SEQ_LAB names, or skips t.
@@ -208,4 +216,28 @@ func (s *seqLab) reply(cmd []string, reply string) {
 
 func (s *seqLab) writesSet(cmd []string) bool {
 	return len(cmd) == 4 && cmd[0] == "htable.sets" && cmd[1] == "cand" && cmd[2] == fmt.Sprint(seqSet)
+}
+
+// vm runs x03seqvm.sh as root. Its error has all that the script printed.
+func (s *seqLab) vm(args ...string) ([]byte, error) {
+	s.note("observer", "vm %s", strings.Join(args, " "))
+	ctx, cancel := context.WithTimeout(s.ctx, 5*time.Minute)
+	defer cancel()
+	var errs bytes.Buffer
+	cmd := exec.CommandContext(ctx, filepath.Join(s.dir, "vm"), args...)
+	cmd.Stderr = &errs
+	out, err := cmd.Output()
+	if err != nil {
+		err = fmt.Errorf("x03seqvm.sh %s: %w\n%s%s", strings.Join(args, " "), err, out, errs.Bytes())
+	}
+	return out, err
+}
+
+func (s *seqLab) mustVM(args ...string) []byte {
+	s.t.Helper()
+	out, err := s.vm(args...)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return out
 }
