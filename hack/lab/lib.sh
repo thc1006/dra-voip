@@ -287,12 +287,14 @@ node_state() {
 
 # remote_jobs prints how many processes of the remote gate's jobs run
 # in this home; a job's shell that only waits, as one does for QUIET to
-# go, does not count.
+# go, does not count. It fails when pgrep cannot list processes.
 remote_jobs() {
-  local p home
+  local p home pids
   # The home as the jobs' working directories name it.
-  home=$(cd ~ && pwd -P)
-  for p in $(pgrep -u "$USER"); do
+  home=$(cd ~ && pwd -P) || return
+  # bash always sets EUID; the environment may lack USER.
+  pids=$(pgrep -u "$EUID") || return
+  for p in $pids; do
     case $(readlink "/proc/$p/cwd" 2>/dev/null) in
     *" (deleted)") ;;
     "$home"/dra-voip-remote/jobs/*) case $(cat "/proc/$p/comm" 2>/dev/null) in bash | sh | sleep | flock) ;; *) echo "$p" ;; esac ;;
@@ -304,8 +306,10 @@ remote_jobs() {
 # set with the lab lock and again each time round, keeps new ones from
 # starting.
 drained() {
-  local n=0
-  while [[ $(remote_jobs) != 0 ]]; do
+  local n=0 jobs
+  while :; do
+    jobs=$(remote_jobs) || { log "cannot count the remote jobs"; exit 75; }
+    ((jobs != 0)) || break
     ((n++ < 240)) || { log "remote jobs did not drain in 40 min"; exit 75; }
     touch ~/dra-voip-remote/QUIET
     sleep 10
