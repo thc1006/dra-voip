@@ -327,22 +327,23 @@ func (r *report) secondReply() int {
 	if len(r.Got) == 0 || len(loud) == 0 || len(loud[0]) < 3 {
 		return 0
 	}
-	first, start := r.Got[0], got{}
-	seen := map[uint16]bool{}
-	for _, g := range r.Got[1:] {
-		if len(loud) > 1 && g.At >= loud[1][0].At {
-			break
+	// What came between the two interruptions. The marker may come late.
+	var between []got
+	for _, g := range r.Got {
+		if g.SSRC == r.Got[0].SSRC && int16(g.Seq-r.Got[0].Seq) > 0 && g.At >= loud[0][2].At && (len(loud) == 1 || g.At < loud[1][0].At) {
+			between = append(between, g)
 		}
-		if g.SSRC != first.SSRC || g.At < loud[0][2].At || int16(g.Seq-first.Seq) <= 0 {
-			continue
-		}
-		if g.Marker && len(seen) == 0 {
-			start = g
-		}
+	}
+	marker := slices.IndexFunc(between, func(g got) bool { return g.Marker })
+	if marker < 0 {
+		return 0
+	}
+	start, seen := between[marker], map[uint16]bool{}
+	for _, g := range between {
 		if g.Marker && g.Seq != start.Seq {
 			break
 		}
-		if start.Marker && g.TS-start.TS == uint32(g.Seq-start.Seq)*inject.Samples {
+		if g.TS-start.TS == uint32(g.Seq-start.Seq)*inject.Samples {
 			seen[g.Seq] = true
 		}
 	}

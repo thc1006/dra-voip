@@ -111,6 +111,7 @@ func TestSecondReply(t *testing.T) {
 	}{
 		{"whole", loud, join(first, second), true},
 		{"wrapped and out of order", loud, wrapped, true},
+		{"marker after the next packet", loud, join(first, second[1:2], second[:1], second[2:]), true},
 		{"marker twice", loud, join(first, second[:1], second), true},
 		{"marker of the first reply late and twice", loud, join(first, []got{lateMarker}, second), true},
 		{"marker of the first reply lost", loud, join(first[1:], second), true},
