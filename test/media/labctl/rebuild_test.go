@@ -452,6 +452,15 @@ func TestRebuildUnfitHost(t *testing.T) {
 	}
 }
 
+func TestRebuildTHPDefrag(t *testing.T) {
+	h, e := rebuildHost(t, "sha256:1111")
+	setFile(hostRoot.(fstest.MapFS), "sys/kernel/mm/transparent_hugepage/defrag", "always defer defer+madvise [madvise] never\n")
+	recs, err := Rebuild(t.Context(), e, RebuildOptions{Up: UpOptions{VMUser: "dravoip", Snapshot: true}, Times: 2})
+	if err == nil || !strings.Contains(err.Error(), "precondition/thp-defrag") || len(recs) != 0 || len(h.changing()) != 0 {
+		t.Errorf("%d records, %v, changes %q; want none and precondition/thp-defrag", len(recs), err, h.changing())
+	}
+}
+
 // TestRebuildHostChangesBetweenCycles leaves up the lab of cycle 1 when
 // libvirt changed during it.
 func TestRebuildHostChangesBetweenCycles(t *testing.T) {
