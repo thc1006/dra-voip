@@ -253,38 +253,48 @@ func TestIsolateUnlistedBlock(t *testing.T) {
 	}
 }
 
-// After a transfer, a block that the record does not list is isolated also
-// when a later round or start does the isolation.
+// After a transfer, a block that no entry of the record gives is isolated
+// also when a later round or start does the isolation: one not listed, or one
+// whose retired entry does not parse. One that the status lists is Retired.
 func TestTransferUnlistedRetried(t *testing.T) {
-	for _, start := range []bool{false, true} {
-		tn := newStartNode(t)
-		eo, _ := grownEO(t, 20256)
-		tn.api.eo.Spec = eo.Spec
-		tn.toRow(t, 7)
-		tn.api.eo.Spec.Blocks = tn.api.eo.Spec.Blocks[1:]
-		run := tn.reconcileRound
-		if start {
-			run = func(ctx context.Context) error { return tn.reconcileStart(ctx, tn.record()) }
-		}
-		// Writes are refused from the transfer's commit on.
-		now := tn.Ledger.Now
-		tn.Ledger.Now = func() time.Time {
-			if g, err := tn.gen(t); err == nil && g.Incarnation == 2 {
-				tn.Ledger.frozen = now().Add(time.Hour)
+	for _, entry := range []string{"none", "retired", "retired and in the status"} {
+		for _, start := range []bool{false, true} {
+			tn, want := newStartNode(t), "Quarantined"
+			eo, _ := grownEO(t, 20256)
+			tn.api.eo.Spec = eo.Spec
+			tn.toRow(t, 7)
+			if entry == "none" {
+				tn.api.eo.Spec.Blocks = tn.api.eo.Spec.Blocks[1:]
+			} else {
+				tn.api.eo.Spec.Blocks[0].AdvertisedIP, tn.api.eo.Spec.Blocks[0].Retired = badIP, true
 			}
-			return now()
-		}
-		if err := run(t.Context()); !errors.Is(err, reconcile.ErrRetry) {
-			t.Fatalf("start %t: %v with the isolation refused, want ErrRetry", start, err)
-		}
-		tn.Ledger.Now, tn.Ledger.frozen = now, time.Time{}
-		relay := tn.relayOnGate(t)
-		if err := run(t.Context()); err != nil {
-			t.Errorf("start %t: %v", start, err)
-		}
-		checkKilled(t, relay)
-		if b, ok := tn.stored(t, testBlock); !ok || b.State != "Quarantined" {
-			t.Errorf("start %t: block %q, stored %t; want Quarantined", start, b.State, ok)
+			if entry == "retired and in the status" {
+				tn.api.eo.Status.RetiredBlocks, want = []v1alpha1.RetiredBlock{{Name: testBlock}}, "Retired"
+			}
+			run := tn.reconcileRound
+			if start {
+				run = func(ctx context.Context) error { return tn.reconcileStart(ctx, tn.record()) }
+			}
+			// Writes are refused from the transfer's commit on.
+			now := tn.Ledger.Now
+			tn.Ledger.Now = func() time.Time {
+				if g, err := tn.gen(t); err == nil && g.Incarnation == 2 {
+					tn.Ledger.frozen = now().Add(time.Hour)
+				}
+				return now()
+			}
+			if err := run(t.Context()); !errors.Is(err, reconcile.ErrRetry) {
+				t.Fatalf("entry %s, start %t: %v with the isolation refused, want ErrRetry", entry, start, err)
+			}
+			tn.Ledger.Now, tn.Ledger.frozen = now, time.Time{}
+			relay := tn.relayOnGate(t)
+			if err := run(t.Context()); err != nil {
+				t.Errorf("entry %s, start %t: %v", entry, start, err)
+			}
+			checkKilled(t, relay)
+			if b, ok := tn.stored(t, testBlock); !ok || b.State != want {
+				t.Errorf("entry %s, start %t: block %q, stored %t; want %s", entry, start, b.State, ok, want)
+			}
 		}
 	}
 }
