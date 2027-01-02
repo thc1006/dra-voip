@@ -353,9 +353,9 @@ func (r *report) secondReply() int {
 // judge returns what was missing from a call that was hung up. Every call has
 // to have sent all its RTP packets, and needs replyFrames packets of the reply
 // to its first interruption. One with c.reseed has to have sent the second one
-// from another SSRC and needs silence from then on, since the gateway takes
-// only the first SSRC. Any other with c.length needs new packets of the replies
-// until its end, without a gap of over 1 s, unless c.lost.
+// from another SSRC and needs silence from then on for at least 1 s, since the
+// gateway takes only the first SSRC. Any other with c.length needs new packets
+// of the replies until its end, without a gap of over 1 s, unless c.lost.
 func (c *caller) judge() error {
 	if c.rep.PeerBye != 0 {
 		return errors.New("the peer hung up")
@@ -373,6 +373,9 @@ func (c *caller) judge() error {
 		}
 		if late := c.rep.Got[len(c.rep.Got)-1].At - loud[1][0].At; late > 0 {
 			return fmt.Errorf("heard a packet %s after the change of the SSRC", time.Duration(late))
+		}
+		if quiet := time.Duration(c.rep.Bye - loud[1][2].At); quiet < time.Second {
+			return fmt.Errorf("hung up %s after the interruption from another SSRC, want 1s at least", quiet)
 		}
 		return nil
 	}
