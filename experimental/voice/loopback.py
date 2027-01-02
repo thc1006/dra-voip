@@ -17,6 +17,7 @@ import json
 import select
 import socket
 import struct
+import subprocess
 import time
 import wave
 
@@ -62,6 +63,24 @@ def check_stream(packets, starts):
             require(seq == (prev[0] + 1) % 2**16 and ssrc == prev[2], f"packet {i}: gap or other source")
             require(160 <= step < 2**31 if i in starts else step == 160, f"packet {i}: timestamp steps by {step}")
         prev = seq, ts, ssrc
+
+
+def grade(binary, out, packets, turns):
+    """Have voice-receiver find each (tone, frames) of turns in packets, and
+    return its report. The recording has no time between the turns."""
+    plan, n = [], 0
+    for tone, frames in turns:
+        plan.append(dict(start=160 * n, end=160 * (n + frames), expect=tone, frames=frames))
+        n += frames
+    require(len(packets) == n, f"{len(packets)} packets, want {n}")
+    check_stream(packets, [t["start"] // 160 for t in plan])
+    (out / "plan.json").write_text(json.dumps(dict(turns=plan)))
+    write_wav(out / "call.wav", [p[12:] for p in packets])
+    graded = subprocess.run([binary / "voice-receiver", "-plan", out / "plan.json", "-wav", out / "call.wav"],
+                            stdout=subprocess.PIPE, timeout=10)
+    (out / "report.json").write_bytes(graded.stdout)
+    require(graded.returncode == 0, "the receiver heard something else, see report.json")
+    return json.loads(graded.stdout)
 
 
 class Lab:

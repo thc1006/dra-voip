@@ -12,9 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
+import tempfile
 import unittest
+from pathlib import Path
 
-from loopback import LOUD, QUIET, RTP, check_stream, rtp, ulaw
+from loopback import LOUD, QUIET, RTP, check_stream, grade, rtp, ulaw
 
 
 class TestLoopback(unittest.TestCase):
@@ -29,6 +32,23 @@ class TestLoopback(unittest.TestCase):
                 ("timestamp", late, (0,)), ("marker", good, ()), ("no marker", good, (0, 2))):
             with self.subTest(name), self.assertRaises(RuntimeError):
                 check_stream(packets, starts)
+
+    def test_grade(self):
+        packets = rtp([LOUD] * 2, seq=0) + [RTP.pack(128, 128, 2, 320, 12345) + QUIET]
+        turns = [("odd", 2), ("even", 1)]
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            receiver = root/"voice-receiver"
+            receiver.write_text("#!/bin/sh\necho '{}'\n")
+            receiver.chmod(0o700)
+            self.assertEqual(grade(root, root, packets, turns), {})
+            self.assertEqual(json.loads((root/"plan.json").read_text())["turns"],
+                             [dict(start=0, end=320, expect="odd", frames=2), dict(start=320, end=480, expect="even", frames=1)])
+            with self.assertRaisesRegex(RuntimeError, "2 packets, want 3"):
+                grade(root, root, packets[:2], turns)
+            receiver.write_text("#!/bin/sh\nexit 1\n")
+            with self.assertRaisesRegex(RuntimeError, "heard something else"):
+                grade(root, root, packets, turns)
 
     def test_wrap(self):
         packets = [RTP.pack(128, 0, s, t, 1) for s, t in ((65535, 2**32 - 160), (0, 0), (1, 160))]
