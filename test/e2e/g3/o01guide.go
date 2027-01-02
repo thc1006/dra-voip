@@ -56,12 +56,14 @@ var (
 const (
 	countersStep = "kubectl get endpointownership <record> -o json | nftrules "
 	accessStep   = "kubectl get endpointownership <record> -o json |\n  nftrules -node <node> -access "
+	// hostStep is the step that the driver runs on the node's host.
+	hostStep = "ip -4 -o addr show\n"
 )
 
 // retireSteps retire a block and add another.
 var retireSteps = []string{
 	"dra-voip-plan retire ", "kubectl get endpointownership <record> -o json | jq ", "kubectl get resourceslices ",
-	"dra-voip-plan retire ", "ip -4 -o addr show\n", "dra-voip-plan plan ", "dra-voip-plan add-block ", countersStep, accessStep, "kubectl get resourceslices ",
+	"dra-voip-plan retire ", hostStep, "dra-voip-plan plan ", "dra-voip-plan add-block ", countersStep, accessStep, "kubectl get resourceslices ",
 }
 
 // relaySteps end the relays of a node and wait for its blocks.
@@ -107,7 +109,8 @@ func readRecords[T any](dir, name string) ([]T, error) {
 
 // GuideWorks judges o01-guide: cmds has steps in their order, the last run
 // of each command of the guide succeeded, and the cluster got to each state
-// that the guide has its reader wait for, unless unmet names one.
+// that the guide has its reader wait for, unless unmet names one. A lost
+// connection to the node's host is not the guide's failure.
 func GuideWorks(cmds []GuideCommand, steps, unmet []string, err error) g1.Observation {
 	fails, voids := unmet, []string(nil)
 	last := map[string]GuideCommand{}
@@ -126,9 +129,12 @@ func GuideWorks(cmds []GuideCommand, steps, unmet []string, err error) g1.Observ
 	}
 	for _, name := range order {
 		c := last[name]
-		if c.RC == nil {
+		switch {
+		case c.RC == nil:
 			voids = append(voids, fmt.Sprintf("the record of %q has no status", c.Command))
-		} else if *c.RC != 0 {
+		case *c.RC == 255 && strings.HasPrefix(c.Guide, hostStep): // ssh's own status
+			voids = append(voids, fmt.Sprintf("ssh did not run %q: %s", c.Command, strings.TrimSpace(c.Stderr)))
+		case *c.RC != 0:
 			fails = append(fails, fmt.Sprintf("%q ended with status %d: %s", c.Command, *c.RC, strings.TrimSpace(c.Stderr)))
 		}
 		if !c.Listed {
