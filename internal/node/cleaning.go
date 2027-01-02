@@ -332,6 +332,37 @@ const CleaningDeadline = 120 * time.Second
 // QuietWindow is the length of the quiet window (design L754).
 const QuietWindow = 10 * time.Second
 
+// waitLeft returns how much of b's Cooling is left at boot, and whether b is
+// in one of this boot. With a holder b waits for that one's Unprepare.
+func (n *Node) waitLeft(b state.BlockRecord, boot int64) (time.Duration, bool) {
+	if b.State != "Cooling" || b.StateBootID != n.BootID || b.ClaimUID != "" {
+		return 0, false
+	}
+	return CoolingTime - time.Duration(boot-b.StateBoottime), true
+}
+
+// nextWait returns how long until the first Cooling ends, of those that had
+// not ended when the last round began, at boot. That round tried the others,
+// and the periodic rounds try them again. It only times a round:
+// FinishCooling checks all the evidence again.
+func (n *Node) nextWait(boot int64) (next time.Duration, ok bool) {
+	var blocks []state.NamedBlock
+	err := n.Ledger.view(func(tx *ledgerTx) (err error) { blocks, err = tx.tx.Blocks(n.Record); return err })
+	if err != nil {
+		return 0, false
+	}
+	for _, b := range blocks {
+		if left, waits := n.waitLeft(b.BlockRecord, boot); !waits || left <= 0 {
+			continue
+		}
+		left, _ := n.waitLeft(b.BlockRecord, n.Boottime())
+		if !ok || left < next {
+			next, ok = left, true
+		}
+	}
+	return next, ok
+}
+
 // Clean moves each Cleaning block on: to Quarantined past its deadline,
 // or to Cooling once its relay's epoch has ended, no socket holds its
 // ports and, for a confirmed epoch, a quiet window has passed, with the
