@@ -73,6 +73,7 @@ func TestO01Unregistered(t *testing.T) {
 		want  results
 	}{
 		{"whole", nil, nil},
+		{"Cooling just as its RelayEpoch was gone", watch(stateLine(95, "Cleaning"), strings.Replace(stateLine(110, "Cooling"), "110.25", "110.5", 1), left, sliceLine(250, "b2")), nil},
 		{"no commands", map[string]string{"commands.jsonl": "-"}, results{"o01-guide": "void"}},
 		{"back in service", watch(stateLine(100, "Cooling"), sliceLine(130, "b1"), left), results{"o01-cooling": "fail"}},
 		{"back in service, the watch cut", with(watch(stateLine(100, "Cooling"), sliceLine(130, "b1"), left, cut), "resourceslices-whole", "-"),
