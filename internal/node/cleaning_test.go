@@ -40,6 +40,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
@@ -133,6 +134,36 @@ func TestWatchEpochsAfterTransfer(t *testing.T) {
 		if err := tn.configDir(); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("restarted %s: config directory: %v", restarted, err)
 		}
+		if tn.servers[testUID] != nil {
+			t.Errorf("restarted %s: the claim's socket is still served", restarted)
+		}
+	}
+}
+
+// An archived epoch whose RelayEpoch's name was not recorded has it Ended
+// under either name it may have.
+func TestArchivedEpochUnnamed(t *testing.T) {
+	for _, long := range []bool{false, true} {
+		tn := newServedNode(t)
+		alive := false
+		epoch := tn.started(t, &alive)
+		old, name := tn.recorded(t, epoch), v1alpha1.RelayEpochName(tn.NodeName, testBlock, epoch.String(), long)
+		tn.res.mu.Lock()
+		re := tn.res.objs[old]
+		delete(tn.res.objs, old)
+		re.Name, tn.res.objs[name] = name, re
+		tn.res.mu.Unlock()
+		err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+			return tx.ChangeEpoch(testRecord, epoch, func(e *state.Epoch) error { e.RelayEpoch = ""; return nil })
+		})
+		tn.dumps = nil
+		tn.transferHere()
+		if err := errors.Join(err, tn.reconcileRound(t.Context()), tn.WatchEpochs(t.Context())); err != nil {
+			t.Fatal(err)
+		}
+		if re, err := tn.res.Get(t.Context(), name); err != nil || re.Status.Node.Phase != "Ended" {
+			t.Errorf("long name %t: phase %q, %v; want Ended", long, re.Status.Node.Phase, err)
+		}
 	}
 }
 
@@ -204,7 +235,7 @@ func TestArchivedEpochOfEarlierBoot(t *testing.T) {
 }
 
 // rewatch returns the error for an archived relay of this boot that cannot be
-// checked, and still watches the relay of the new record.
+// checked, and still watches the relay of the new record, as its block's last.
 func TestRewatchArchivedUnchecked(t *testing.T) {
 	tn := newServedNode(t)
 	tn.Caller = func(int, int, string) (proc.Identity, error) {
@@ -217,11 +248,11 @@ func TestRewatchArchivedUnchecked(t *testing.T) {
 	if err := tn.reconcileRound(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	current, block := ids.EpochID{9}, addBlockOf(t, tn, endpoint.BuildAuthority, 2)
+	current := ids.EpochID{9}
 	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
-		e := state.Epoch{Block: block, ClaimUID: testUID, CallerPID: uint32(os.Getpid()), CallerStart: 8, BootID: testUID}
+		e := state.Epoch{Block: testBlock, ClaimUID: testUID, CallerPID: uint32(os.Getpid()), CallerStart: 8, BootID: testUID}
 		return errors.Join(tx.AddEpoch(testRecord, current, e),
-			tx.ChangeBlock(testRecord, block, func(b *state.BlockRecord) error { b.Epoch = current; return nil }))
+			tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error { b.Epoch = current; return nil }))
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -240,10 +271,13 @@ func TestRewatchArchivedUnchecked(t *testing.T) {
 	if got := tn.relays[current].StartTicks; got != 8 {
 		t.Errorf("current relay watched with start time %d, want 8", got)
 	}
+	if got := tn.rtp[testBlock].epoch; got != current {
+		t.Errorf("the block's RTP totals are of epoch %v, want %v", got, current)
+	}
 }
 
-// A claim that the new record uses keeps its config directory when a later
-// start ends its archived epoch again.
+// A claim that the new record uses keeps its config directory and socket
+// when a later start ends its archived epoch again.
 func TestArchivedEpochOfUsedClaim(t *testing.T) {
 	tn := newServedNode(t)
 	alive := false
@@ -256,11 +290,14 @@ func TestArchivedEpochOfUsedClaim(t *testing.T) {
 	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
 		return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error { b.ClaimUID = testUID; return nil })
 	})
-	if err := errors.Join(err, tn.restartNode(t)); err != nil || len(tn.relays) != 1 {
+	if err := errors.Join(err, tn.restartNode(t), tn.serve(testUID)); err != nil || len(tn.relays) != 1 {
 		t.Fatalf("restart: %v, %d relays watched; want 1", err, len(tn.relays))
 	}
 	if err := errors.Join(tn.WatchEpochs(t.Context()), tn.configDir()); err != nil || len(tn.relays) != 0 {
 		t.Errorf("%v, %d relays watched; want none and the config directory kept", err, len(tn.relays))
+	}
+	if tn.servers[testUID] == nil {
+		t.Error("the claim's socket is no longer served")
 	}
 }
 
