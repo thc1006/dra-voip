@@ -1077,6 +1077,62 @@ cause.
 difference, and exits 0 only if all 84 runs count. The intervals are in nanoseconds on worker-a's
 clock, each as its least and its most.
 
+## The G4 cases on the lab
+
+None of these is a core case. Their verdicts are in [docs/acceptance.md](acceptance.md) too, each
+from formal series of three attempts, and [docs/cases/g4.md](cases/g4.md) says what each does. N03
+needs hosts outside the lab and is BLOCKED. *Not yet run from this guide.*
+
+`g2path.sh` runs these, one variant at a time:
+
+| Case | Variants |
+|---|---|
+| N01 | `preserve` |
+| N02 | `rewrite`, `return-dropped` |
+| X01 | `first`, `second` |
+| F05 | `wrong-key`, `replay` |
+| M15-P2 | `update`, a call of 11 minutes |
+| M19, NG15 | `dtls`, on relays with the RTPengine mr26.3.1.8 of the [image archives](#image-archives) |
+
+A formal run is made as one of [M20](#m01-m20-and-m04) is, with `sch_netem` loaded and with the
+same `$O` and `$F`, whose 150 ms of delay and 70 ms of jitter M15-P2, M19 and NG15 require. Name
+the case and variant in the plan. This is attempt 1 of N01, on the lab host:
+
+```
+G0RUN_VARIANT="-case N01 -variant preserve $F" d11-stage/g2path.sh d11-stage n01-preserve-1
+d11-stage/bin/path judge -formal n01-preserve-1
+```
+
+[The G3 runner](#the-g3-runner) runs the others, all variants of a case in each attempt:
+
+| Case to name | Variants | What a formal attempt needs |
+|---|---|---|
+| M09, for M09-P2 | `change`, `refused`, `restart` | `sch_netem` |
+| NG14 | `refuse`, `cancel` | `sch_netem` |
+| M19 | `refuse`, `mixed` | `sch_netem` and the stage below |
+| NG15 | twelve, from `untracked` to `gate` | `sch_netem` and the stage below |
+| D09-P2 | `works` | nothing more |
+| N02-REPAIR, the part of N02 after a repair | `move` | nothing more |
+
+The timer part of NG14 is judged from M15-P2. M19 and NG15 need a stage with RTPengine mr26.3.1.8.
+Make it in the clone that made `d11-stage`, at the same commit:
+
+```
+hack/lab/g2stage.sh -rollback _output/g4-stage
+scp -r _output/g4-stage <lab-host>:g4-stage
+```
+
+Then on the lab host, with `QUIET` as for a formal attempt of K05:
+
+```
+cd ~/dra-voip
+~/g3run -env=lab -stage=$HOME/g4-stage -evidence=$HOME/g4-formal-1 -purpose=formal -series=1 -attempt=1 M19
+```
+
+Three attempts make a verdict by the rule for [the core cases](#the-core-cases-on-the-lab):
+`~/g3run audit-series` applies it to the cases of this second table, and no script does for those
+of `g2path.sh`.
+
 ## Restoring the host
 
 `revert` leaves the lab at its base snapshot, and `down` removes it. What `down` leaves
@@ -1087,8 +1143,8 @@ below. *Not yet run from this guide.*
   build's records in `builds/`, and `persistent/`. `.cache/dra-voip-lab` holds the base
   image, `dra-voip-evidence` the evidence, and `dra-voip-suites`, `d11-stage` and
   `dra-voip-remote` what the runs above used, besides `plan.json`, the clone `dra-voip`,
-  `g3run`, `x04timing`, `reusemeasure`, `d08-stage`, `g3-evidence`, `g3-formal-1`, `x04-timing`,
-  `reuse-study` and the directories you named for the runs' output. `dra-voip-d11` holds D11's plans and oracle, and what `d11.sh` collected in each
+  `g3run`, `x04timing`, `reusemeasure`, `d08-stage`, `g4-stage`, `g3-evidence`, `g3-formal-1`,
+  `g4-formal-1`, `x04-timing`, `reuse-study` and the directories you named for the runs' output. `dra-voip-d11` holds D11's plans and oracle, and what `d11.sh` collected in each
   run of D11-G1 and D11. The test copies that to the development host, except the directories
   `runs/<run>.host`, which have the lab host's own nftables rules, ip rules and routing table 52.
   `.dra-voip-lab.lock` is the lab lock's file. Remove what is not kept.
