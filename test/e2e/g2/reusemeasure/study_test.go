@@ -84,7 +84,7 @@ func later(text string, s int64) string {
 // writeStudy makes the directory of a study of two pairs. In B's runs the
 // block is Available 8 s earlier than in A's, and 5 s with a restart. Each
 // pair has its own boot, and its claims 0, 1 and 2 hold the block in turn.
-// The first run is 200 s and the second 300 s after nodeLogs' times.
+// The first run is 200 s and the second 310 s after nodeLogs' times.
 func writeStudy(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -105,7 +105,7 @@ func writeStudy(t *testing.T) string {
 				at := map[bool]string{false: "42", true: "45"}[p.Restart]
 				text = strings.ReplaceAll(text, `"boottime":50000000000,"realtime":1050`, `"boottime":`+at+`000000000,"realtime":10`+at)
 			}
-			files[name] = later(text, int64(200+100*n))
+			files[name] = later(text, int64(200+110*n))
 		}
 		writeRun(t, filepath.Join(dir, p.Run), files)
 	}
@@ -175,6 +175,7 @@ func TestCompareRefuses(t *testing.T) {
 		{"two blocks", "01-B", "", `"b"`, `"b2"`, "runs 01-A and 01-B are of two blocks", ""},
 		{"pair of two sessions", "01-B", "", `"boot-01"`, `"boot-x"`, "runs 01-A and 01-B are of two boots", ""},
 		{"second run before the first", "01-B", "", `"boottime":3`, `"boottime":1`, "run 01-B began before run 01-A ended", ""},
+		{"second run during the first", "01-B", "", `"boottime":3`, `"boottime":2`, "run 01-B began before run 01-A ended", ""},
 		{"second run made again alone", "01-B", "", `"01-1"`, `"01-9"`, "run 01-B did not end the relay that came in run 01-A", ""},
 	} {
 		dir := writeStudy(t)

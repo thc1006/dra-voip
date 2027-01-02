@@ -21,8 +21,7 @@ limitations under the License.
 // plan prints, as JSON, the runs of a study in the order to make them: 42
 // pairs, each with one run of build A and one of build B. In 14 of the pairs
 // each run restarts dra-voip-node, once, while the block is Cleaning or
-// Cooling.
-// In each group as many pairs start with A as with B.
+// Cooling. In each group as many pairs start with A as with B.
 //
 // watch writes the run directory DIR while another tool deletes the relay
 // of a block, after watch printed ready, for a next relay that is Pending.
