@@ -190,6 +190,9 @@ func auditAttempt(c g3.Case, series, n int, purpose runjson.Purpose, dir string,
 		vdir := filepath.Join(dir, name)
 		errs = append(errs, g2.ReadJSON(vdir, "run.json", &r))
 		errs = append(errs, g3.ChangedFiles(vdir, r.Files))
+		if !slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.ID == "driver-log" }) {
+			errs = append(errs, fmt.Errorf("%s lists no driver-log", vdir))
+		}
 		if r.Seed == nil || r.Seed.Value != plan.Seed.Value {
 			errs = append(errs, fmt.Errorf("%s has another seed than plan.json", vdir))
 		}

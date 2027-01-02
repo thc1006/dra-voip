@@ -378,6 +378,13 @@ func TestAuditSeriesRunTwice(t *testing.T) {
 	}
 }
 
+// A run without the driver's log is not whole.
+func TestAuditSeriesDriverLog(t *testing.T) {
+	dirs := formalM17(t, oneHead, hold, hold)
+	rewrite(t, filepath.Join(dirs[0], "M17"), `"id": "driver-log"`, `"id": "driver"`, "replaced/run.json", "series-2-attempt-1.json", "SHA256SUMS")
+	wantNone(t, dirs, "lists no driver-log")
+}
+
 // The plan has to be that of the attempt and its runs, also when all the
 // hashes are right.
 func TestAuditSeriesPlan(t *testing.T) {
