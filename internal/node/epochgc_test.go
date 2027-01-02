@@ -377,6 +377,57 @@ func grantedAgain(t *testing.T) (*testNode, string) {
 	return tn, dir
 }
 
+// A link to the journal of the block's relay, under the name of an earlier
+// claim, goes without that journal, and stays as a directory does once the
+// block was quarantined. A round after a restart leaves both so.
+func TestCollectJournalsLinkToHolder(t *testing.T) {
+	for _, c := range []struct {
+		name, state, from string
+		aside             bool // the quarantine came after the link was set aside
+		stays             bool
+	}{
+		{name: "granted", state: "Prepared"},
+		{name: "quarantined", state: "Quarantined", stays: true},
+		{name: "quarantined once set aside", state: "Quarantined", aside: true, stays: true},
+		{name: "retired from Quarantined", state: "Retired", from: "Quarantined", stays: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tn, link := grantedAgain(t)
+			holder := filepath.Join(tn.Journal, testUID)
+			records := filepath.Join(holder, "records")
+			if err := errors.Join(os.WriteFile(records, []byte("current"), 0o600), os.Remove(link), os.Symlink(holder, link)); err != nil {
+				t.Fatal(err)
+			}
+			if c.aside {
+				if err := files.SetAsideJournalDir(tn.Journal, filepath.Base(link)); err != nil {
+					t.Fatal(err)
+				}
+				link = filepath.Join(tn.Journal, ".removed-"+filepath.Base(link))
+			}
+			if err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+				return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
+					b.State, b.RetiredFrom = c.state, c.from
+					return nil
+				})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			for round := range 2 {
+				tn.swept = nil // as after a restart
+				if err := tn.CollectEpochs(t.Context()); err != nil {
+					t.Errorf("round %d: %v", round+1, err)
+				}
+				if to, err := os.Readlink(link); c.stays && to != holder || !c.stays && !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("round %d: link to %q, %v; want it there %t", round+1, to, err, c.stays)
+				}
+				if b, err := os.ReadFile(records); err != nil || string(b) != "current" {
+					t.Errorf("round %d: the relay's records are %q, %v", round+1, b, err)
+				}
+			}
+		})
+	}
+}
+
 // The journals of a block's earlier claims stay once it is quarantined, here
 // while their RelayEpoch is deleted, and after a restart once it is Retired.
 func TestCollectJournalsQuarantined(t *testing.T) {
