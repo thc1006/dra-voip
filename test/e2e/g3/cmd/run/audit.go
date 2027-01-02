@@ -115,12 +115,20 @@ func auditAttempt(c g3.Case, series, n int, dir string) ([]g1.Summary, error) {
 	if err != nil {
 		return nil, err
 	}
-	var plan struct{ Seed runjson.Seed }
+	var plan struct {
+		CaseID          string
+		Series, Attempt int
+		Seed            runjson.Seed
+		Variants        []string
+	}
 	if err := json.Unmarshal(b, &plan); err != nil {
 		return nil, fmt.Errorf("plan.json: %w", err)
 	}
 	a.PlanSHA256 = runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256(b)))
 	a.Variants = g1.Order(a.Variants, plan.Seed.Value)
+	if plan.CaseID != c.ID || plan.Series != series || plan.Attempt != n || !slices.Equal(plan.Variants, a.Variants) {
+		return nil, fmt.Errorf("plan.json in %s is not the plan of this attempt", dir)
+	}
 	var errs []error
 	attempts, dirs := []g1.Attempt{a}, []string{dir}
 	for _, name := range a.Variants {
@@ -129,6 +137,9 @@ func auditAttempt(c g3.Case, series, n int, dir string) ([]g1.Summary, error) {
 		vdir := filepath.Join(dir, name)
 		errs = append(errs, g2.ReadJSON(vdir, "run.json", &r))
 		errs = append(errs, g3.ChangedFiles(vdir, r.Files))
+		if r.Seed == nil || r.Seed.Value != plan.Seed.Value {
+			errs = append(errs, fmt.Errorf("%s has another seed than plan.json", vdir))
+		}
 		v := c.Variants[slices.IndexFunc(c.Variants, func(v g3.Variant) bool { return v.Name == name })]
 		for _, x := range v.Also {
 			var other g1.VariantRun

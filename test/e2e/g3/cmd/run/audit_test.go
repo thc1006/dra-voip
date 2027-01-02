@@ -243,6 +243,28 @@ func TestAuditSeriesOtherAlso(t *testing.T) {
 	wantNone(t, dirs, "has another run than")
 }
 
+// The plan has to be that of the attempt and its runs, also when all the
+// hashes are right.
+func TestAuditSeriesPlan(t *testing.T) {
+	sums := []string{"series-2-attempt-1.json", "SHA256SUMS"}
+	plan := append([]string{"plan.json", "listen/run.json", "bound/run.json", "replaced/run.json", "before-child/run.json",
+		"also/NG04/listen/run.json", "also/NG04/bound/run.json", "also/NG04/series-2-attempt-1.json", "also/NG04/SHA256SUMS"}, sums...)
+	for _, tc := range []struct {
+		from, to, why string
+		files         []string
+	}{
+		{`"caseID": "M17"`, `"caseID": "M16"`, "is not the plan", plan},
+		{`"series": 2`, `"series": 3`, "is not the plan", plan},
+		{`"attempt": 1`, `"attempt": 2`, "is not the plan", plan},
+		{`"bound"`, `"unbound"`, "is not the plan", plan},
+		{`"value": 3`, `"value": 4`, "has another seed", append([]string{"replaced/run.json"}, sums...)},
+	} {
+		dirs := formalM17(t, oneHead, hold, hold)
+		rewrite(t, filepath.Join(dirs[0], "M17"), tc.from, tc.to, tc.files...)
+		wantNone(t, dirs, tc.why)
+	}
+}
+
 func TestAuditSeriesOneCommit(t *testing.T) {
 	for _, commits := range [][3]string{{"c0ffee", "c0ffee", "decade"}, {"", "", ""}} {
 		args := append([]string{"audit-series", "-series=2", "M17"}, formalM17(t, commits, hold, hold)...)

@@ -934,6 +934,7 @@ them are PASS. It prints no verdict if one of these files is missing, or if:
 
 - a summary, a `run.json` or a file that a `run.json` lists has changed;
 - the runs are of more than one commit;
+- `plan.json` is not the plan of the attempt, or a run has another seed than it;
 - a `verdict.json` has another case, observation or verdict than the `run.json` beside it;
 - a verdict does not follow from the observations beside it;
 - a run in `also` is not the run of the same variant beside `also`;
