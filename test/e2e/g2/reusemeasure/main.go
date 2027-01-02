@@ -24,10 +24,11 @@ limitations under the License.
 // Cooling.
 // In each group as many pairs start with A as with B.
 //
-// read prints what DIR shows: how long the block was Cleaning and Cooling,
-// and the time from Available to the next candidate. All are in ns on the
-// node's CLOCK_BOOTTIME, each as its least and its most. The last has the
-// time between two reads in it. read refuses a run with a call in a sample, with
+// read prints what DIR shows: the time from the old relay's end, when
+// RTPengine logged its shutdown, to Available, its parts, and the time from
+// Available to the next candidate. All are in ns on the node's
+// CLOCK_BOOTTIME, each as its least and its most. The last has the time
+// between two reads in it. read refuses a run with a call in a sample, with
 // a block that did not go through the states of a planned end, or with a
 // gap in the node's log. Samples can miss a call: that there was none must
 // come from the lab.

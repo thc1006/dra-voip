@@ -30,8 +30,11 @@ import (
 	"github.com/thc1006/dra-voip/internal/events"
 )
 
+const relayLog = "[1005.250000] INFO: [core] Version 26 shutting down\ntime=1970-01-01T00:16:45Z msg=ended\n"
+
 // nodeLogs are the logs of dra-voip-node in testSamples' run, one a
 // process. It restarts just after block b went to each state in restart.
+// Its CLOCK_REALTIME is 1000 s ahead of CLOCK_BOOTTIME.
 func nodeLogs(t *testing.T, restart string) []string {
 	t.Helper()
 	var logs []string
@@ -92,7 +95,7 @@ func writeRun(t *testing.T, dir string, files map[string]string) {
 // runFiles are the files of a run, with the node's logs as nodeLogs has them.
 func runFiles(t *testing.T, restart string) map[string]string {
 	t.Helper()
-	files := map[string]string{"target.json": `{"node":"n","block":"b"}`, "samples.jsonl": testSamples(t)}
+	files := map[string]string{"target.json": `{"node":"n","block":"b"}`, "samples.jsonl": testSamples(t), "relay.log": relayLog}
 	logs := nodeLogs(t, restart)
 	for i, log := range logs {
 		files[fmt.Sprintf("node-%d.log", i)] = log
@@ -115,7 +118,7 @@ func TestRead(t *testing.T) {
 			t.Errorf("restart %q: %v", restart, err)
 			continue
 		}
-		want := map[string]bounds{"cleaningToCooling": known(14 * sec),
+		want := map[string]bounds{"relayEndToAvailable": {44750*sec/1000 - 999, 44750 * sec / 1000}, "relayEndToCleaning": {750*sec/1000 - 999, 750 * sec / 1000}, "cleaningToCooling": known(14 * sec),
 			"coolingToAvailable": known(30 * sec), "availableToAuthorized": known(3 * sec), "availableToCandidate": {10 * sec, 21 * sec}}
 		if !maps.Equal(r.Intervals, want) || r.OldClaim != "old" || r.NextClaim != "next" || r.ImageID != "img" || r.Restarts != restarts {
 			t.Errorf("restart %q: %+v, want intervals %v", restart, r, want)
@@ -143,6 +146,9 @@ func TestReadRefuses(t *testing.T) {
 		{"restart while draining", "Draining", "node-1.log", ``, ``, "outside Cleaning and Cooling"},
 		{"two restarts", "Cleaning Cooling", "node-1.log", ``, ``, "stopped 2 times and started 2 times"},
 		{"start before the stop", "Cooling", "node-1.log", `"boottime":20500000000,"realtime":10205`, `"boottime":20100000000,"realtime":10201`, "outside Cleaning and Cooling"},
+		{"no relay end", "", "relay.log", "shutting down", "starting", "0 shutdowns"},
+		{"relay ended after Cleaning", "", "relay.log", "[1005.", "[1006.", "did not end between"},
+		{"clock set during the run", "", "node-0.log", `"realtime":1054000000000`, `"realtime":1060000000000`, "did not end between"},
 		{"another image", "", "samples.jsonl", `"img"`, `"img2"`, "sample 3 has dra-voip-node of image"},
 		{"container started again", "", "samples.jsonl", `"restartCount":0`, `"restartCount":1`, "sample 3 has dra-voip-node started again 1 times"},
 		{"container not in the log", "", "samples.jsonl", `"c1"`, `"c2"`, "2 containers"},

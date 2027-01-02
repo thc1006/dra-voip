@@ -22,7 +22,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
+	"strconv"
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
@@ -41,10 +43,11 @@ func (b bounds) until(end bounds) bounds { return bounds{end[0] - b[1], end[1] -
 // without a fault.
 var reusePath = []string{"Draining", "Cleaning", "Cooling", "Available", "Prepared", "Starting", "Serving"}
 
-// times reads, from the node's log, how long the steps of the reuse took,
-// on the node's CLOCK_BOOTTIME, and how often dra-voip-node restarted. A
-// restart must fall between Cleaning and Available.
-func (t target) times(s swap, nodeLog []byte) (map[string]bounds, int, error) {
+// times reads, from the node's log and that of swap's old relay, how long
+// the steps of the reuse took, on the node's CLOCK_BOOTTIME, and how often
+// dra-voip-node restarted. A restart must fall between Cleaning and
+// Available.
+func (t target) times(s swap, nodeLog, relayLog []byte) (map[string]bounds, int, error) {
 	record, err := g1.ReadEvents(bytes.NewReader(nodeLog))
 	if err != nil {
 		return nil, 0, err
@@ -63,10 +66,12 @@ func (t target) times(s swap, nodeLog []byte) (map[string]bounds, int, error) {
 	went := map[string]int64{}
 	var stops, starts []int64
 	var authorized int64
+	offset := bounds{record[0].Realtime - record[0].Boottime, record[0].Realtime - record[0].Boottime}
 	for _, e := range record {
 		if e.Boottime < s.Begin.Boottime || e.Boottime > s.To.Boottime {
 			continue
 		}
+		offset = bounds{min(offset[0], e.Realtime-e.Boottime), max(offset[1], e.Realtime-e.Boottime)}
 		var d struct{ Block, To, Claim, Epoch, Result string }
 		if err := json.Unmarshal(e.Data, &d); err != nil {
 			return nil, 0, fmt.Errorf("event %d of process %s: %w", e.Seq, e.Process, err)
@@ -94,12 +99,36 @@ func (t target) times(s swap, nodeLog []byte) (map[string]bounds, int, error) {
 	if len(starts) == 1 && (stops[0] < went["Cleaning"] || starts[0] < stops[0] || starts[0] > went["Available"]) {
 		return nil, 0, errors.New("dra-voip-node restarted outside Cleaning and Cooling")
 	}
+	ended, err := relayEnd(relayLog)
+	if err != nil {
+		return nil, 0, err
+	}
+	end := bounds{ended[0] - offset[1], ended[1] - offset[0]}
+	if end[0] < s.Begin.Boottime || end[1] > went["Cleaning"] {
+		return nil, 0, errors.New("the old relay did not end between the first sample and Cleaning")
+	}
 	available := known(went["Available"])
 	steps := map[string]bounds{
+		"relayEndToAvailable":   end.until(available),
+		"relayEndToCleaning":    end.until(known(went["Cleaning"])),
 		"cleaningToCooling":     known(went["Cleaning"]).until(known(went["Cooling"])),
 		"coolingToAvailable":    known(went["Cooling"]).until(available),
 		"availableToAuthorized": available.until(known(authorized)),
 		"availableToCandidate":  available.until(bounds{max(s.From.Boottime, authorized), s.To.Boottime}),
 	}
 	return steps, len(starts), nil
+}
+
+var shutdown = regexp.MustCompile(`(?m)^\[(\d+)\.(\d{6})\] .* shutting down$`)
+
+// relayEnd returns when RTPengine logged that it shuts down, on the node's
+// CLOCK_REALTIME in ns. The relay's process ends after it. The log cuts the
+// time to microseconds.
+func relayEnd(log []byte) (bounds, error) {
+	m := shutdown.FindAllSubmatch(log, -1)
+	if len(m) != 1 {
+		return bounds{}, fmt.Errorf("the old relay's log has %d shutdowns of RTPengine, want 1", len(m))
+	}
+	us, err := strconv.ParseInt(string(m[0][1])+string(m[0][2]), 10, 64)
+	return bounds{us * 1000, us*1000 + 999}, err
 }
