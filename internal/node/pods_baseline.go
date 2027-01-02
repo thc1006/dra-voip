@@ -78,7 +78,7 @@ func (n *Node) preparePod(ctx context.Context, p *corev1.Pod) error {
 	if err := n.checkPod(p); err != nil {
 		return err
 	}
-	done, err := n.replay(ctx, uid, block)
+	done, err := n.replayOrIsolate(ctx, uid, block)
 	if err != nil {
 		return err
 	}
