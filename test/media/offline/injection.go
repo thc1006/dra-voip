@@ -194,8 +194,8 @@ const forwardGap = 100 * time.Millisecond
 // the NAT of direction d's receiver as long as d's sender sent: each of the
 // sender's packets, from the receiver's first one at the NAT, which tells
 // the relay where to send, to gap before the end of call, has one of them
-// after it within gap. The relay sends a packet on with its sequence number,
-// timestamp and payload. hs is the run's capture health.
+// after it within gap. The relay sends a packet on within gap too, with its
+// sequence number, timestamp and payload. hs is the run's capture health.
 func forwarded(d, c judge.Direction, l judge.Legs, hs []runjson.CaptureHealth, s sights, call judge.Interval, gap time.Duration) judge.Judgment {
 	relay, ua := legTo(l, c, d.To)
 	up, src := legTo(l, c, d.From)
@@ -214,7 +214,8 @@ func forwarded(d, c judge.Direction, l judge.Legs, hs []runjson.CaptureHealth, s
 	// A cut capture may lack the packet that one of the relay's is.
 	on := slices.DeleteFunc(packets(s.legs[at], relay, ua), func(q rtp.Packet) bool {
 		return cut == nil && !slices.ContainsFunc(sent, func(p rtp.Packet) bool {
-			return p.Seq == q.Seq && p.Timestamp == q.Timestamp && bytes.Equal(p.Payload, q.Payload)
+			d := q.At.Sub(p.At)
+			return d >= 0 && d <= gap && p.Seq == q.Seq && p.Timestamp == q.Timestamp && bytes.Equal(p.Payload, q.Payload)
 		})
 	})
 	j.Reasons = []string{judge.ObservationInput.Reason(from + " has no RTP from " + d.From + " to send on")}
