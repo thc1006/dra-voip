@@ -114,13 +114,6 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 		}
 		_ = n.Events.Record("stop", stop)
 	}()
-	marker := runFile(cfg.RunDir, state.CommitErrorPath)
-	// The next start in this boot settles the commit (design L403).
-	note := func(ce *state.CommitError) {
-		if err := state.NoteCommitError(marker, n.BootID, ce, time.Now()); err != nil {
-			slog.Error("commit error marker not written", "err", err)
-		}
-	}
 	n.kubeEvents = publish.NewNodeEvents(cfg.Kube.CoreV1(), n.NodeName)
 	n.cleaning = make(chan struct{}, 1)
 	// It needs no state, so a new release that fails it keeps the old one
@@ -158,10 +151,6 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 		err = fmt.Errorf("%w: %w", errNotReady, err)
 	}
 	n.reportVerified(ctx, v, err)
-	// The commit of a new state.db.
-	if ce, ok := errors.AsType[*state.CommitError](err); ok && ce.Unknown {
-		note(ce)
-	}
 	if err != nil {
 		return err
 	}
@@ -201,9 +190,7 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 		}
 	}()
 	stop := func(err error) {
-		if ce, ok := errors.AsType[*state.CommitError](err); ok {
-			note(ce)
-		}
+		noteCommit(cfg.RunDir, n.BootID, err)
 		stopErr.Store(&err)
 		cancel()
 	}

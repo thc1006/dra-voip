@@ -169,8 +169,9 @@ func TestRunCommitErrorAfter(t *testing.T) {
 
 // A failed commit of a new state.db, the first one or the corruption
 // path's, ends the start with its error, and one of unknown outcome
-// leaves the marker of its transaction. The next start serves the block,
-// once it finished the corruption path, and removes the marker.
+// leaves the marker of its transaction before it releases the lock. The
+// next start serves the block, once it finished the corruption path, and
+// removes the marker.
 func TestRunNewDBCommitError(t *testing.T) {
 	for _, c := range []struct {
 		point   string
@@ -188,6 +189,13 @@ func TestRunNewDBCommitError(t *testing.T) {
 					tn.api.eo = testEO()
 					tn.api.put(v1alpha1.EndpointOwnershipStatus{})
 				}
+				marker := filepath.Join(dir, "run", "commit-error")
+				var b []byte
+				var noted error
+				setVar(t, &closeLock, func(l *state.Lock) error {
+					b, noted = os.ReadFile(marker)
+					return l.Close()
+				})
 				fail(c.point, 1)
 				r := startRunIn(t, tn, dir)
 				err := <-r.done
@@ -196,10 +204,8 @@ func TestRunNewDBCommitError(t *testing.T) {
 				if !ok || ce.Unknown != c.unknown {
 					t.Fatalf("Run = %v, want a commit error with unknown %t", err, c.unknown)
 				}
-				marker := filepath.Join(dir, "run", "commit-error")
-				b, err := os.ReadFile(marker)
-				if f := strings.Fields(string(b)); c.unknown && (len(f) != 4 || f[3] != fmt.Sprint(ce.TxID)) || !c.unknown && err == nil {
-					t.Errorf("marker %q, %v; want one of transaction %d: %t", b, err, ce.TxID, c.unknown)
+				if f := strings.Fields(string(b)); c.unknown && (len(f) != 4 || f[3] != fmt.Sprint(ce.TxID)) || !c.unknown && !errors.Is(noted, fs.ErrNotExist) {
+					t.Errorf("marker at the release of the lock %q, %v; want one of transaction %d: %t", b, noted, ce.TxID, c.unknown)
 				}
 				r = startRunIn(t, tn, dir)
 				if archive {
