@@ -350,3 +350,48 @@ func TestAliveWhenPidfdOpenFails(t *testing.T) {
 		t.Errorf("pidfd_open EMFILE: %v", err)
 	}
 }
+
+func TestAliveIncomplete(t *testing.T) {
+	self, err := identify(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	noPID, noBoot := self, self
+	noPID.PID = 0
+	noBoot.BootID = ""
+	for _, id := range []Identity{noPID, noBoot} {
+		if ok, err := id.Alive(); err == nil || ok {
+			t.Errorf("%+v: live %v, %v, want an error", id, ok, err)
+		}
+	}
+}
+
+func TestAliveAfterPidfdOpen(t *testing.T) {
+	cmd := exec.Command("sleep", "20")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	p, err := identify(cmd.Process.Pid)
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := identify(p.PID); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("identify of an exited process: %v", err)
+	}
+	old := openPidfd
+	t.Cleanup(func() { openPidfd = old })
+	openPidfd = func(int) (int, error) { return PidfdOpen(os.Getpid()) }
+	if ok, err := p.Alive(); err != nil || ok {
+		t.Errorf("exited after pidfd_open: live %v, %v", ok, err)
+	}
+	self, err := identify(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	openPidfd = func(int) (int, error) { return 1 << 30, nil } // no such file descriptor
+	if ok, err := self.Alive(); err == nil || ok {
+		t.Errorf("unusable pidfd: live %v, %v, want an error", ok, err)
+	}
+}
