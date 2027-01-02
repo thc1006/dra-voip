@@ -38,7 +38,8 @@
 # check unless set to formal, as its purpose. A formal run places its calls as
 # attempt M04_ATTEMPT of series M04_SERIES, each 1 unless set, of the plan
 # M04_PLAN, with a netem delay of 150 ms and a jitter of 70 ms, and has them
-# judged by the oracle M04_ORACLE. A check with M04_ORACLE has it judge the
+# judged by the oracle M04_ORACLE. It stops before the revert unless STAGE
+# matches its SHA256SUMS. A check with M04_ORACLE has it judge the
 # calls, too, without netem. STAGE is g2stage.sh's. Each SIPp gets
 # M04_STOP_SECONDS, 150 unless set, to end, and is then removed. A run that
 # stops early waits as long for call A to stop, then kills it, writes
@@ -112,6 +113,10 @@ out=$(realpath -e "$out")
 exec 2> >(tee -a "$out/stderr.txt" >&2)
 # shellcheck source=hack/lab/lib.sh
 . "$stage/lib.sh"
+if [[ $purpose == formal ]] && ! stage_matches; then
+  log "the stage does not match its SHA256SUMS"
+  exit 1
+fi
 
 relay_log() { k logs -n "$1" "$2" -c relay >"$out/summary/relay-$2.log"; }
 carried() { relay_log "$1" "$2" && grep -q 'Confirmed peer address' "$out/summary/relay-$2.log"; }

@@ -39,6 +39,7 @@ cp "$root/hack/lab/lib.sh" "$root/hack/lab/previous-logs.sh" "$root/hack/lab/rel
 # copies its stderr to T/out may still be writing after it exits.
 m04lab() {
   rc=0
+  [[ ! -e $T/stage/SHA256SUMS ]] || (cd "$T/stage" && find . -type f ! -name SHA256SUMS -printf '%P\0' | xargs -0 sha256sum >"$T/sums" && cp "$T/sums" SHA256SUMS)
   timeout -k 5 60 "$root/test/e2e/g2/m04/m04lab.sh" "$@" >"$T/out" 2>&1 </dev/null || rc=$?
 }
 
@@ -184,6 +185,13 @@ fi
 for f in nodes relays pods resourceslices; do
   [[ -s $T/stopped/$f.json ]] || fail "a stopped run has no $f.json"
 done
+
+# A formal run on a stage without SHA256SUMS stops before the revert.
+PATH=$T/bin:$PATH M04_PURPOSE=formal M04_ORACLE=$T/oracle.json M04_PLAN=$T/plan.json m04lab "$T/stage" "$T/unlisted"
+if ((rc != 1)) || [[ -e $T/unlisted/run.json ]] || ! grep -q 'the stage does not match its SHA256SUMS' "$T/unlisted/steps.txt"; then
+  fail "formal, a stage without SHA256SUMS: exit $rc, $(cat "$T/out")"
+fi
+touch "$T/stage/SHA256SUMS" # from here on m04lab keeps it right
 
 for c in "chart|stopped after: remote jobs drained|" "relay-1|relay-1 did not come up|relay-1"; do
   IFS='|' read -r step why relay <<<"$c"
