@@ -22,6 +22,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -647,5 +648,66 @@ func TestAuthorizeRechecksHolderAndState(t *testing.T) {
 		if b := tn.block(t); b.Epoch != (ids.EpochID{}) {
 			t.Errorf("%s: block %s with epoch %v, want none", c.name, b.State, b.Epoch)
 		}
+	}
+}
+
+// An AuthorizeStart that finds the record to freeze or to isolate publishes
+// the taints of the record's blocks at once, also when another check ends
+// the freeze before its answer.
+func TestAuthorizePublishesTaints(t *testing.T) {
+	conflict := func(t *testing.T, tn *testNode) error { return tn.addConflict(t.Context(), 1, "DuplicateIdentity") }
+	ahead := func(_ *testing.T, tn *testNode) error {
+		eo := tn.record()
+		eo.Status.TxnID = ids.TxnID{1}.String()
+		eo.Status.Generation += 5
+		tn.restore(eo)
+		return nil
+	}
+	settled := func(t *testing.T, tn *testNode) error {
+		eo := tn.record()
+		tn.bqs.onCreate = func(*v1alpha1.BlockQuarantine) {
+			tn.restore(eo)
+			if _, _, _, _, err := tn.judge(t.Context()); err != nil || tn.frozen.Load() {
+				t.Errorf("another check: %v, frozen %t; want it not frozen", err, tn.frozen.Load())
+			}
+		}
+		return ahead(t, tn)
+	}
+	retired := func(_ *testing.T, tn *testNode) error { tn.retireAddress(); return nil }
+	for _, c := range []struct {
+		name   string
+		left   bool // an earlier AuthorizeStart got no answer
+		change func(*testing.T, *testNode) error
+		result string
+		want   [2]string // the taints of testBlock and the other block
+	}{
+		{"conflict", false, conflict, authority.Unavailable, [2]string{"Prepared", "Frozen"}},
+		{"conflict on a start left open", true, conflict, authority.Unavailable, [2]string{"Prepared", "Frozen"}},
+		{"row 13 on a start left open", true, ahead, authority.NotPrepared, [2]string{"Quarantined", "Quarantined"}},
+		{"row 13, settled before the answer", true, settled, authority.NotPrepared, [2]string{"Quarantined", "Quarantined"}},
+		{"address retired on a start left open", true, retired, authority.OK, [2]string{"Starting", "Frozen"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tn, pb, other, taints := publishAvailable(t)
+			tn.mustPrepare(t)
+			pb.republish(t, tn)
+			tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+			if c.left {
+				tn.api.lostCAS = 1
+				if r := tn.authorize(t); r.Result != authority.Unavailable {
+					t.Fatalf("reply %+v, want Unavailable", r)
+				}
+				tn.confirmOpen(t)
+			}
+			if err := c.change(t, tn); err != nil {
+				t.Fatal(err)
+			}
+			if r := tn.authorize(t); r.Result != c.result {
+				t.Fatalf("reply %+v, want %s", r, c.result)
+			}
+			if want := (taintsPlugin{testBlock: c.want[0], other: c.want[1]}); !maps.Equal(taints, want) {
+				t.Errorf("published taints %v, want %v", taints, want)
+			}
+		})
 	}
 }
