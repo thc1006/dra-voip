@@ -85,13 +85,13 @@ from speech to reply, and not that a caller's other words are refused.
 
 ## Call it through the lab proxy
 
-This call has not been tried in the lab yet. Use private IPv4 addresses without
-NAT, and peers that only the lab can reach. The gateway takes SIP from the
-address in `-proxy` only, and sends RTP only to an address in `-relay` within
-`-port-min` and `-port-max`. That is a check of the address and no
-authentication, so never let it answer public calls. If the proxy has relays on
-several nodes, name them all, with commas between them. The addresses below are
-examples.
+`test/e2e/voice/voice.sh` places such calls on a kind cluster. They have not been
+tried in the lab yet. Use private IPv4 addresses without NAT, and peers that
+only the lab can reach. The gateway takes SIP from the address in `-proxy` only,
+and sends RTP only to an address in `-relay` within `-port-min` and `-port-max`.
+That is a check of the address and no authentication, so never let it answer
+public calls. If the proxy has relays on several nodes, name them all, with
+commas between them. The addresses below are examples.
 
 ```sh
 "$B/voice-worker" -http 127.0.0.1:18642
