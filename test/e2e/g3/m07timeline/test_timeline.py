@@ -24,6 +24,8 @@ import timeline
 
 S = timeline.NS
 MARKS = "api-down\t1005\nkill\t1010\nsigkill\t1010\napi-up\t1040\n"
+RULE = "-A KUBE-SEP-1 -j DNAT --to-destination 10.78.0.10:6443"
+SLICE = '7 [{"addresses":["10.78.0.10"],"conditions":{"ready":true}}]'
 BEFORE = "1000\t1000.1\t0\t200\n"
 
 
@@ -38,12 +40,19 @@ class Timeline(unittest.TestCase):
         self.put("api-start.json", '{"moveStart": "1970-01-01T00:17:20.1Z", "moveEnd": "1970-01-01T00:17:20.2Z", "seen": "1970-01-01T08:17:23+08:00"}')
         for name in ("kamailio-before.json", "kamailio-after.json"):
             self.pod(name, "cp")
+        self.reads = [(1001, "rules", 0, RULE), (1001.5, "slice", 0, SLICE), (1006, "rules", 0, "-j REJECT"),
+                      (1006.5, "slice", 1, "refused"), (1041, "slice", 0, "8 "), (1042, "slice", 0, SLICE),
+                      (1051, "rules", 0, "-j REJECT"), (1052, "requests", 0, RULE), (1052, "rules", 0, RULE)]
+        self.node()
 
     def put(self, name, text):
         (self.root / name).write_text(text, encoding="utf-8")
 
     def pod(self, name, node):
         self.put(name, json.dumps({"items": [{"metadata": {"uid": "u"}, "spec": {"nodeName": node}}]}))
+
+    def node(self, end="# end\n"):
+        self.put("service-cp.tsv", "".join(f"{t}\t{t}\t{kind}\t{rc}\t{text}\n" for t, kind, rc, text in self.reads) + end)
 
     def analyze(self):
         return timeline.analyze(self.root)
@@ -54,6 +63,37 @@ class Timeline(unittest.TestCase):
         self.assertEqual(out["marks_ns"]["ready"], 7 * S)
         self.assertEqual(out["api_start"], {"move_ns": [S // 10, S // 5], "seen_ns": 3 * S})
         self.assertEqual(out["service"]["first_200_ns"], [5 * S, 5 * S + 1])
+
+    def test_node(self):
+        self.assertEqual(self.analyze()["nodes"], {"cp": {
+            "rules": {"gone_ns": [-34 * S] * 2, "read_before": {"read_ns": [11 * S] * 2, "state": "gone"}, "back_ns": [12 * S] * 2},
+            "slice": {"gone_ns": None, "read_before": {"read_ns": [S] * 2, "state": "gone"}, "back_ns": [2 * S] * 2}}})
+
+    def test_node_reads_that_failed(self):
+        self.reads[-3:] = [(1051, "rules", 1, ""), (1052, "rules", 1, "Another app is currently holding the lock"), (1053, "rules", 0, RULE)]
+        self.node()
+        self.assertEqual(self.analyze()["nodes"]["cp"]["rules"]["read_before"], {"read_ns": [12 * S] * 2, "state": "unread"})
+
+    def test_node_without_slice_reads(self):
+        self.reads = [r for r in self.reads if r[1] != "slice"]
+        self.node()
+        out = self.analyze()
+        self.assertEqual((list(out["nodes"]["cp"]), out["gaps"]), (["rules"], []))
+
+    def test_node_without_the_endpoint_at_the_end(self):
+        self.reads.pop()
+        self.node(end=f"1053\t1053\trules\t0\t{RULE}")
+        out = self.analyze()
+        self.assertIsNone(out["nodes"]["cp"]["rules"]["back_ns"])
+        self.assertEqual(out["gaps"], ["the reads in service-cp.tsv ended early",
+                                       "no rules in service-cp.tsv with the endpoint after the start"])
+
+    def test_node_that_was_not_seen_without_the_endpoint(self):
+        for name, reads in ("there all along", [(1001, "rules", 0, RULE), (1041, "rules", 0, RULE)]), ("no read before", [(1041, "rules", 0, RULE), (1042, "rules", 0, "-j REJECT")]):
+            with self.subTest(name):
+                self.reads = reads
+                self.node()
+                self.assertEqual(self.analyze()["gaps"], ["no rules in service-cp.tsv without the endpoint before it was back"])
 
     def test_200_of_a_failed_curl(self):
         self.put("readyz.tsv", BEFORE + "1041\t1041.1\t28\t200\n")
@@ -76,6 +116,10 @@ class Timeline(unittest.TestCase):
                 self.assertIsNone(out["service"])
                 self.assertEqual(out["api_start"]["seen_ns"], 3 * S)
 
+    def test_bad_time(self):
+        self.put("api-stop.json", '{"moveStart": "1970-01-01 00:16:41"}')
+        self.assertEqual(self.analyze()["errors"], ["api-stop.json: bad time '1970-01-01 00:16:41'"])
+
     def test_manifest_out_of_order(self):
         for name, end, seen in ("moved back", 21, 23), ("seen during the move", 23, 22):
             with self.subTest(name):
@@ -94,7 +138,7 @@ class Timeline(unittest.TestCase):
 
     def test_bad_marks(self):
         for name, bad in {"cut": MARKS.rstrip(), "short": "api-down\t1005\n", "sigterm": MARKS.replace("sigkill", "sigterm"),
-                          "out of order": MARKS.replace("1040", "1001")}.items():
+                          "out of order": MARKS.replace("1040", "1001"), "no number": MARKS.replace("1040", "1e3")}.items():
             with self.subTest(name), self.assertRaises(ValueError):
                 self.put("marks.tsv", bad)
                 self.analyze()
