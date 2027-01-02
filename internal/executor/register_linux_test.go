@@ -919,6 +919,15 @@ func TestMarkLostRestarted(t *testing.T) {
 	}
 	store(t, e, Record{Lost: true, LostTerm: 3, TermUID: "uid-1", Unmarked: []string{"claim-2:" + epoch}})
 	restart(ctl)
+	ctl.shv["auth_ready"] = 1
+	api.setsErr = errors.New("etcdserver: request timed out")
+	if err := e.Reopen(t.Context()); !errors.Is(err, api.setsErr) || ctl.shv["auth_ready"] != 0 {
+		t.Errorf("without the list of SetAuthorities: Reopen = %v, auth_ready %d; want %v and Kamailio closed", err, ctl.shv["auth_ready"], api.setsErr)
+	}
+	if r, err := e.Load(); err != nil || !r.Lost {
+		t.Errorf("without the list of SetAuthorities: record %+v, %v; want it lost", r, err)
+	}
+	api.setsErr = nil
 	_ = e.reconcile(t.Context())
 	// set-7 names claim-1.
 	for _, re := range api.epochs {
@@ -938,6 +947,11 @@ func TestMarkLostRecovered(t *testing.T) {
 	named.Name, named.Spec.ClaimUID, named.Spec.SetID = "re-2", "claim-2", 8
 	gone.Name, gone.Spec.ClaimUID, gone.Status.Node.Phase = "re-0", "claim-0", "Draining"
 	api.epochs = append(api.epochs, named, gone)
+	never := gone
+	never.Name, never.Spec.ClaimUID, never.Spec.SetID = "re-3", "claim-3", 9
+	api.epochs = append(api.epochs, never)
+	api.sets["set-9"] = &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-9"},
+		Spec: v1alpha1.SetAuthoritySpec{SetID: 9, ClaimUID: "claim-3", Epoch: epoch}}
 	api.sets["set-8"] = &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-8"},
 		Spec: v1alpha1.SetAuthoritySpec{SetID: 8, ClaimUID: "claim-2", Epoch: epoch}, Status: v1alpha1.SetAuthorityStatus{Term: 3}}
 	store(t, e, Record{Lost: true, LostTerm: 3, TermUID: "uid-1"})
