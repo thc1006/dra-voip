@@ -280,6 +280,26 @@ func TestOtherMessages(t *testing.T) {
 	l.served()
 }
 
+// TestRefuse has an INVITE come twice that the endpoint cannot take, and then
+// one that it can.
+func TestRefuse(t *testing.T) {
+	l := start(t, &Endpoint{Worker: voice.Trusted{}, Budget: limit, Audio: inject.PCMU(660, 8000, 5), Session: voice.Config{Live: true}})
+	bad := bytes.Replace(l.invite(), []byte("RTP/AVP 0"), []byte("RTP/AVP 8"), 1)
+	for range 2 {
+		m, err := sipua.Parse(l.responds(bad, "488 "))
+		if err != nil || tag(m.Get("to")) == "" {
+			t.Fatalf("refusal %+v, %v, want a To tag", m, err)
+		}
+		l.ack(m.Get("to"))
+	}
+	l.silent()
+	to := l.answer()
+	l.ack(to)
+	l.reply(l.e.Audio)
+	l.bye(to)
+	l.served()
+}
+
 // TestHangupWaitsForWorker has BYE come while the worker thinks: Serve ends
 // the worker call, and returns only after it.
 func TestHangupWaitsForWorker(t *testing.T) {

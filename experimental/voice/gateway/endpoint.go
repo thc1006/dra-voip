@@ -234,7 +234,8 @@ func (c *call) request(ctx context.Context, r request) (err error) {
 	return nil
 }
 
-// ring answers the first INVITE it can take, and its retransmissions.
+// ring refuses INVITEs until one comes that it can take. It answers that one
+// and its retransmissions, and ignores any other.
 func (c *call) ring(r request) error {
 	if c.answer != nil {
 		if !bytes.Equal(r.Bytes(), c.invite.Bytes()) {
@@ -244,7 +245,8 @@ func (c *call) ring(r request) error {
 	}
 	to, err := c.offer(r)
 	if err != nil {
-		return nil
+		// Without an answer the caller waits until the proxy gives up.
+		return sendUDP(c.SIP, sipua.Reply(r.Msg, "488 Not Acceptable Here", c.tag, "", "").Bytes(), c.Proxy)
 	}
 	c.invite, c.out.to = r, to
 	if c.Ring == 0 {
