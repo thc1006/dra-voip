@@ -164,6 +164,40 @@ func TestReadHeader(t *testing.T) {
 	}
 }
 
+// ReadMessage leaves the next message in the stream.
+func TestReadMessage(t *testing.T) {
+	req, err := encodeRequest(7, "htable.sets", []any{"cand", 9})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrote := message(fault, 7, Value{Kind: Int, Int: 500}, Value{Kind: Str, Str: "no"})
+	r := strings.NewReader(string(req) + string(wrote))
+	for _, c := range []struct {
+		msg  []byte
+		vals []Value
+	}{
+		{req, []Value{{Kind: Str, Str: "htable.sets"}, {Kind: Str, Str: "cand"}, {Kind: Int, Int: 9}}},
+		{wrote, []Value{{Kind: Int, Int: 500}, {Kind: Str, Str: "no"}}},
+	} {
+		msg, vals, err := ReadMessage(r)
+		if err != nil || string(msg) != string(c.msg) || !reflect.DeepEqual(vals, c.vals) {
+			t.Errorf("got %q, %+v, %v; want %q, %+v", msg, vals, err, c.msg, c.vals)
+		}
+	}
+	for n := range req {
+		want := io.ErrUnexpectedEOF
+		if n == 0 {
+			want = io.EOF
+		}
+		if _, _, err := ReadMessage(strings.NewReader(string(req[:n]))); !errors.Is(err, want) {
+			t.Errorf("%d of %d bytes: %v, want %v", n, len(req), err, want)
+		}
+	}
+	if _, _, err := ReadMessage(strings.NewReader(string(appendHeader(nil, reply, maxReply+1, 7)))); !errors.Is(err, ErrReplyTooLarge) {
+		t.Errorf("too large: %v, want %v", err, ErrReplyTooLarge)
+	}
+}
+
 func TestDecodeReply(t *testing.T) {
 	vals, err := decodeReply(reply, []byte("\x10\x07"))
 	if err != nil || !reflect.DeepEqual(vals, []Value{{Kind: Int, Int: 7}}) {
