@@ -117,7 +117,7 @@ func TestPoolReserve(t *testing.T) {
 			err        error
 		}{
 			{9 * time.Millisecond, 9 * time.Millisecond, nil},
-			{11 * time.Millisecond, 10 * time.Millisecond, context.DeadlineExceeded},
+			{11 * time.Millisecond, 10 * time.Millisecond, errShort},
 		} {
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
 			time.AfterFunc(tc.free, p.release)
@@ -130,8 +130,12 @@ func TestPoolReserve(t *testing.T) {
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 		defer cancel()
-		if err := p.acquire(ctx); !errors.Is(err, context.DeadlineExceeded) || len(p.slots) != 0 {
-			t.Errorf("acquire() with only the reserve left = %v with %d slots taken, want %v and none", err, len(p.slots), context.DeadlineExceeded)
+		if err := p.acquire(ctx); !errors.Is(err, errShort) || len(p.slots) != 0 {
+			t.Errorf("acquire() with only the reserve left = %v with %d slots taken, want %v and none", err, len(p.slots), errShort)
+		}
+		time.Sleep(20 * time.Millisecond)
+		if err := p.acquire(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("acquire() after the deadline = %v, want %v", err, context.DeadlineExceeded)
 		}
 	})
 }

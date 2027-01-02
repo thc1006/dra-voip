@@ -25,7 +25,10 @@ import (
 	"time"
 )
 
-var errFull = errors.New("no free slot")
+var (
+	errFull  = errors.New("no free slot")
+	errShort = errors.New("only the reserve is left")
+)
 
 // pool limits the worker calls that run at once.
 type pool struct {
@@ -55,14 +58,26 @@ func ended(ctx context.Context) error {
 	return ctx.Err()
 }
 
-// acquire takes a slot, or waits in the queue for one. It fails once only the
-// reserve is left of ctx, or if the queue takes no more.
+// acquire takes a slot, or waits in the queue for one. It fails with errShort
+// once only the reserve is left of ctx, or if the queue takes no more.
 func (p *pool) acquire(ctx context.Context) error {
-	if end, ok := ctx.Deadline(); ok && p.reserve > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithDeadline(ctx, end.Add(-p.reserve))
-		defer cancel()
+	end, ok := ctx.Deadline()
+	if !ok || p.reserve == 0 {
+		return p.take(ctx)
 	}
+	if err := ended(ctx); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithDeadline(ctx, end.Add(-p.reserve))
+	defer cancel()
+	err := p.take(ctx)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return errShort
+	}
+	return err
+}
+
+func (p *pool) take(ctx context.Context) error {
 	if err := ended(ctx); err != nil {
 		return err
 	}

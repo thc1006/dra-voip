@@ -134,6 +134,30 @@ func TestLateSession(t *testing.T) {
 	}
 }
 
+// TestShortUntilDeadline holds up a call that the reserve refused until its
+// own deadline has passed too.
+func TestShortUntilDeadline(t *testing.T) {
+	p := newPool(config{Gate: "wait", Queue: 1, Reserve: 400 * time.Millisecond})
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	w := worker{pool: p}
+	done := make(chan error, 1)
+	go func() {
+		_, err := w.Ask(ctx, voice.Assignment{}, wire.Turn{})
+		done <- err
+	}()
+	for waits := false; !waits && ctx.Err() == nil; time.Sleep(time.Millisecond) {
+		p.mu.Lock()
+		if waits = len(p.waiting) == 1; waits {
+			<-ctx.Done()
+		}
+		p.mu.Unlock()
+	}
+	if err := <-done; err == nil || w.seen.Status != "time-short" {
+		t.Errorf("Ask() = %v, seen %+v, want time-short", err, w.seen)
+	}
+}
+
 // TestCancelDuringCall ends the turn while the HTTP worker has it.
 func TestCancelDuringCall(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
