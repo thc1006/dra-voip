@@ -311,6 +311,30 @@ func TestAuditSeriesImages(t *testing.T) {
 	}
 }
 
+// An image may have no ID only if the summary has no format.
+func TestAuditSeriesImageIDs(t *testing.T) {
+	var dirs []string
+	edit := func(from, to string, files ...string) {
+		for i, dir := range dirs {
+			for _, d := range []string{"M17", "M17/also/NG04"} {
+				rewrite(t, filepath.Join(dir, d), from, to, append(files, fmt.Sprintf("series-2-attempt-%d.json", i+1), "SHA256SUMS")...)
+			}
+		}
+	}
+	// In the first series only NG04 is valid.
+	for _, m17 := range [][3]runjson.JudgmentResult{{"void", "void", "void"}, hold} {
+		dirs = formalM17(t, oneHead, m17, hold)
+		edit(`"id": "sha256:1"`, `"id": ""`, "listen/run.json")
+		wantNone(t, dirs, "without an ID")
+	}
+	edit("\"format\": 1,\n  ", "")
+	var diag strings.Builder
+	code := run(t.Context(), append([]string{"audit-series", "-series=2", "M17"}, dirs...), io.Discard, &diag)
+	if code != 0 || strings.Count(diag.String(), "without an ID") != 6 {
+		t.Errorf("no format: exit status %d and %q, want 0 and a note for each of 6 summaries", code, diag.String())
+	}
+}
+
 // Two attempts with the same seed have the same plan, but the runs in also
 // have to be those of the attempt.
 func TestAuditSeriesOtherAlso(t *testing.T) {
@@ -403,7 +427,8 @@ func TestSameImages(t *testing.T) {
 		{"none in attempt 3", [3]string{a, a, ""}, false},
 		{"another ref in attempt 2", [3]string{a, ref2, a}, false},
 		{"none in any attempt", [3]string{}, false},
-		{"without an ID in any attempt", [3]string{noID, noID, noID}, false},
+		{"without an ID in any attempt", [3]string{noID, noID, noID}, true},
+		{"without an ID in attempt 2", [3]string{a, noID, a}, false},
 	} {
 		root := t.TempDir()
 		var evidence []string

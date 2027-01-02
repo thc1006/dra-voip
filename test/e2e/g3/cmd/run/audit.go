@@ -29,6 +29,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
@@ -229,10 +230,11 @@ func sameRun(a, b g1.VariantRun) bool {
 // auditSummary composes a's summary again from the runs in dir, each of
 // which has to have the judgment in its verdict.json, and the verdict
 // that follows from its observations. SHA256SUMS has to have the line of the
-// summary and then check. If the summary has no format, check may be missing,
-// and stderr gets a note.
+// summary and then check. If the summary has no format, check may be missing
+// and an image may have no ID, and stderr gets a note.
 func auditSummary(a g1.Attempt, dir string, check []byte, stderr io.Writer) (g1.Summary, error) {
 	var files []string
+	var noID []string
 	for _, v := range a.Variants {
 		var run g1.VariantRun
 		var judged struct {
@@ -249,6 +251,11 @@ func auditSummary(a g1.Attempt, dir string, check []byte, stderr io.Writer) (g1.
 		}
 		if run.Judge(); !reflect.DeepEqual(judged.Verdict, run.Verdict) {
 			return g1.Summary{}, fmt.Errorf("%s: the verdict does not follow from the observations", vdir)
+		}
+		for _, i := range run.Build.Images {
+			if i.ID == "" && run.Verdict.Value != "INVALID" {
+				noID = append(noID, fmt.Sprintf("%s in %s", i.Name, vdir))
+			}
 		}
 		files = append(files, filepath.Join(v, "run.json"))
 	}
@@ -267,6 +274,12 @@ func auditSummary(a g1.Attempt, dir string, check []byte, stderr io.Writer) (g1.
 	}
 	if stored.Format == 0 {
 		s.Format = 0
+	}
+	if len(noID) > 0 {
+		if s.Format != 0 {
+			return s, fmt.Errorf("without an ID: %s", strings.Join(noID, ", "))
+		}
+		_, _ = fmt.Fprintf(stderr, "note: without an ID: %s\n", strings.Join(noID, ", "))
 	}
 	want, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
@@ -288,8 +301,8 @@ func auditSummary(a g1.Attempt, dir string, check []byte, stderr io.Writer) (g1.
 
 // oneBuild fails unless all runs of c in the evidence are of commit, or of
 // the first run's when it is empty, and each variant had the same images in
-// every attempt, each with an ID. Two variants may differ in their images, and
-// a run that is INVALID for c and for each case in Also may lack some.
+// every attempt. Two variants may differ in their images, and a run that is
+// INVALID for c and for each case in Also may lack some.
 func oneBuild(c g3.Case, commit runjson.Commit, evidence []string) error {
 	images := map[string][]string{} // by variant, in its first run that is valid for a case
 	for _, dir := range evidence {
@@ -322,9 +335,6 @@ func oneBuild(c g3.Case, commit runjson.Commit, evidence []string) error {
 			}
 			var ids []string
 			for _, i := range r.Build.Images {
-				if i.ID == "" {
-					return fmt.Errorf("%s has the image %q without an ID", vdir, i.Name)
-				}
 				ids = append(ids, fmt.Sprintf("%s %s %s", i.Name, i.Ref, i.ID))
 			}
 			if len(ids) == 0 {
