@@ -423,17 +423,20 @@ DEMO_SEED=11 g2path "$T/stage" "$T/m01"
 DEMO_SEED=12 G0RUN_VARIANT='-case M01 -purpose formal' g2path "$T/stage" "$T/variant"
 # A formal run on a stage that is not as SHA256SUMS lists it stops before
 # the revert; a check goes on.
-mkdir -p "$T/stage/chart/templates"
+mkdir -p "$T/stage/chart/templates" "$T/stage/chart/closed"
 for w in "images/x.oci.tar|images/x.oci.tar: FAILED" "images/y.oci.tar|images/y.oci.tar" \
-  "bin/new|bin/new" "new.json|new.json" "chart/templates/new.yaml|chart/templates/new.yaml" "|SHA256SUMS: No such file"; do
+  "bin/new|bin/new" "new.json|new.json" "chart/templates/new.yaml|chart/templates/new.yaml" \
+  "chart/closed/hidden.yaml|chart/closed" "|SHA256SUMS: No such file"; do
   IFS='|' read -r f want <<<"$w"
   stage_sums
   if [[ -n $f ]]; then echo other >"$T/stage/$f"; else rm "$T/stage/SHA256SUMS"; fi
+  [[ $f != chart/closed/* ]] || chmod 0 "$T/stage/chart/closed" # find cannot read it
   : >"$H/reverts"
   KEEP_SUMS=1 DEMO_SEED=44 G0RUN_VARIANT='-case N01 -variant preserve -purpose formal' g2path "$T/stage" "$T/stage-formal${f##*/}"
   if ((rc != 1)) || [[ -s $H/reverts ]] || ! grep -qF "$want" "$T/out" || ! grep -q 'the stage does not match its SHA256SUMS' "$T/stage-formal${f##*/}/steps.txt"; then
     fail "formal, stage with another ${f:-SHA256SUMS}: exit $rc, $(tail -5 "$T/out")"
   fi
+  chmod 700 "$T/stage/chart/closed"
   [[ -z $f ]] || rm "$T/stage/$f"
   : >"$T/stage/images/x.oci.tar"
 done
