@@ -247,6 +247,7 @@ touch "$T/stage/images/x.oci.tar"
 # The chart's template drops g2.cfg's final newline: the Pod runs "cfg".
 printf 'cfg\n' >"$T/stage/chart/files/g2.cfg"
 echo c0ffee >"$T/stage/commit"
+echo '{"imageID": "sha256:1"}' >"$T/stage/voip-relay.json"
 
 # A run that passes: each nft of a worker reads the whole batch, run.json
 # keeps the seed, the lab is marked to revert and its QUIET goes. A
@@ -259,6 +260,7 @@ holder=$!
 : >"$T/seq.log"
 : >"$T/probe.args"
 DEMO_SEED=7 g2path "$T/stage" "$T/ok"
+cmp "$T/stage/voip-relay.json" "$T/ok/image-records/voip-relay.json" || fail "OUT lacks the image's build record"
 kill "$holder"
 wait "$holder" || true
 holder=
