@@ -30,9 +30,69 @@ import (
 	"testing"
 	"time"
 
+	"k8s.io/client-go/util/retry"
+
 	"github.com/thc1006/dra-voip/internal/executor"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
+
+// write writes f's change of the set as its leader, and returns the spec.
+func (s *seqLab) write(f func(*v1alpha1.SetAuthoritySpec)) v1alpha1.SetAuthoritySpec {
+	s.t.Helper()
+	var spec v1alpha1.SetAuthoritySpec
+	// The executor writes the status meanwhile.
+	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		sa, err := s.sets.Get(s.t.Context(), s.set)
+		if err != nil {
+			return err
+		}
+		f(&sa.Spec)
+		spec = sa.Spec
+		s.mu.Lock()
+		s.writes.specs[spec.Revision] = spec
+		s.mu.Unlock()
+		_, err = s.sets.Update(s.t.Context(), sa)
+		return err
+	})
+	if err != nil {
+		s.t.Fatalf("write %+v: %v", spec, err)
+	}
+	s.note("observer", "set %+v", spec)
+	return spec
+}
+
+// raise raises the term by 1, as a new leader does, and returns it.
+func (s *seqLab) raise() int64 {
+	s.t.Helper()
+	var term int64
+	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		ct, err := s.terms.Get(s.t.Context(), "kamailio-0")
+		if err != nil {
+			return err
+		}
+		ct.Spec.Term++
+		term = ct.Spec.Term
+		_, err = s.terms.Update(s.t.Context(), ct)
+		return err
+	})
+	if err != nil {
+		s.t.Fatalf("raise the term to %d: %v", term, err)
+	}
+	s.note("observer", "term %d", term)
+	return term
+}
+
+// acked waits for the fenceAck of term, from another incarnation than not.
+func (s *seqLab) acked(term int64, not string) {
+	s.t.Helper()
+	if !eventuallyWithin(time.Minute, func() bool {
+		a := s.term().Status.FenceAck
+		return a.Term == term && a.Incarnation != not
+	}) {
+		s.t.Fatalf("no fenceAck of term %d within a minute: %+v", term, s.term().Status)
+	}
+	s.note("observer", "fenceAck %d", term)
+}
 
 // applied waits until Kamailio is open with want, and the executor's
 // record and the set's status say so.
@@ -99,6 +159,33 @@ func (s *seqLab) settledLog(mark string) []string {
 		s.t.Fatalf("no %q in Kamailio's log", mark)
 	}
 	return s.lines["kamailio"]
+}
+
+// refused waits until the executor logs that it refused what.
+func (s *seqLab) refused(what string) {
+	s.t.Helper()
+	if !eventuallyWithin(30*time.Second, func() bool { return strings.Contains(strings.Join(s.log("executor"), ""), "refused "+what) }) {
+		s.t.Fatalf("the executor does not log that it refused %s: %q", what, s.log("executor"))
+	}
+	s.note("observer", "refused %s", what)
+}
+
+// faults replaces the executor's faults, and forgets the hits.
+func (s *seqLab) faults(entries ...string) {
+	s.t.Helper()
+	dir := filepath.Join(s.dir, "executor")
+	tmp := filepath.Join(dir, "faults.json.new")
+	err := os.WriteFile(tmp, []byte("["+strings.Join(entries, ",")+"]"), 0o644)
+	if err == nil {
+		err = os.Rename(tmp, filepath.Join(dir, "faults.json"))
+	}
+	if err == nil {
+		err = os.WriteFile(filepath.Join(dir, "fault-hits.log"), nil, 0o600)
+	}
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	s.note("observer", "faults %s", strings.Join(entries, " "))
 }
 
 // seqBody makes a run and returns the state that Kamailio then must hold.

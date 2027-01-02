@@ -121,6 +121,15 @@ func (s *seqLab) authority() *v1alpha1.SetAuthority {
 	return sa
 }
 
+func (s *seqLab) term() *v1alpha1.ControlTerm {
+	s.t.Helper()
+	ct, err := s.terms.Get(s.t.Context(), "kamailio-0")
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return ct
+}
+
 // note adds a line to the run's log name.
 func (s *seqLab) note(name, format string, args ...any) {
 	s.mu.Lock()
