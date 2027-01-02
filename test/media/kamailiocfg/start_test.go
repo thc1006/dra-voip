@@ -192,6 +192,12 @@ var readSchema = sync.OnceValues(func() ([]byte, error) {
 // database to be ready, which can each take over a minute on a busy host.
 const dbLimit = 5 * time.Minute
 
+// tarData makes a data directory and prints it as a tar.gz. The image's
+// tar -z would wait for any child: as PID 1 it can take the exit of the
+// server that ran the init scripts for that of its gzip, and end before gzip
+// has written all.
+const tarData = `set -eo pipefail; docker-ensure-initdb.sh >&2; tar -c -C "$PGDATA" . | gzip`
+
 // dataDir makes a PostgreSQL data directory with the tables of g2.cfg, from
 // the Kamailio image's own schema files, once per test process. It returns
 // it as a tar.gz.
@@ -221,7 +227,7 @@ var dataDir = sync.OnceValues(func() ([]byte, error) {
 		"--name", name, "--label", "io.dravoip.tool=g2cfg-test",
 		"-v", dir+":/docker-entrypoint-initdb.d:ro", "--tmpfs", pgTmpfs,
 		"-e", "POSTGRES_USER=kamailio", "-e", "POSTGRES_DB=kamailio", "-e", "POSTGRES_HOST_AUTH_METHOD=trust",
-		kamailiocfg.PostgresImage, "sh", "-c", `docker-ensure-initdb.sh >&2 && tar -cz -C "$PGDATA" .`)
+		kamailiocfg.PostgresImage, "sh", "-c", tarData)
 	if err != nil && ctx.Err() != nil {
 		// The container outlives a podman that was killed.
 		err = errors.Join(fmt.Errorf("no PostgreSQL data directory within %v: %w\n%s", dbLimit, err, stderr),
@@ -694,6 +700,32 @@ func TestDataDirBroken(t *testing.T) {
 		if err != nil || !strings.Contains(string(out), want) {
 			t.Errorf("with %d of %d bytes: %v, output:\n%s\nwant %q", size, n, err, out, want)
 		}
+	}
+}
+
+// TestTarDataOrphan runs tarData with an init script that leaves a process
+// behind, which ends while tar runs.
+func TestTarDataOrphan(t *testing.T) {
+	rt, err := containers.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(t.TempDir(), "init.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nsleep 0.3 &\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	name := fmt.Sprintf("%sg2cfg-orphan-%d", containers.Prefix, os.Getpid())
+	t.Cleanup(func() { _ = rt.Remove(context.Background(), name) })
+	// PGDATA is a directory of the image that takes tar over a second.
+	out, stderr, err := rt.Cmd(t.Context(), "run", "--pull=never", "--network", "none", "--log-driver", "none",
+		"--name", name, "--label", "io.dravoip.tool=g2cfg-test",
+		"-v", script+":/usr/local/bin/docker-ensure-initdb.sh:ro", "-e", "PGDATA=/usr/local",
+		kamailiocfg.PostgresImage, "sh", "-c", tarData)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, stderr)
+	}
+	if err := readGzip(out); err != nil {
+		t.Error(err)
 	}
 }
 
