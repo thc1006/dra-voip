@@ -19,6 +19,7 @@ package plan
 import (
 	"bytes"
 	"context"
+	"encoding/csv"
 	"errors"
 	"fmt"
 	"io"
@@ -305,8 +306,11 @@ func podSecurityDefault() (string, error) {
 // /proc directory is dir. With the PodSecurity plugin off or without a
 // configuration of it, the level is privileged.
 func processLevel(dir string, args []string) (string, error) {
+	off, err := pluginNames(args, "--disable-admission-plugins")
+	if err != nil {
+		return "", err
+	}
 	configs := flagValues(args, "--admission-control-config-file")
-	off := strings.Split(strings.Join(flagValues(args, "--disable-admission-plugins"), ","), ",")
 	if len(configs) == 0 || slices.Contains(off, "PodSecurity") {
 		return "privileged", nil
 	}
@@ -315,6 +319,23 @@ func processLevel(dir string, args []string) (string, error) {
 		return "", err
 	}
 	return enforceDefault(filepath.Join(dir, "root"), configs[len(configs)-1], start)
+}
+
+// pluginNames returns the admission plugins that flag names in args. Like
+// kube-apiserver, it reads each value as a line of CSV.
+func pluginNames(args []string, flag string) ([]string, error) {
+	var names []string
+	for _, v := range flagValues(args, flag) {
+		if v == "" {
+			continue
+		}
+		l, err := csv.NewReader(strings.NewReader(v)).Read()
+		if err != nil {
+			return nil, fmt.Errorf("%s %s: %w", flag, v, err)
+		}
+		names = append(names, l...)
+	}
+	return names, nil
 }
 
 // startTime returns when the process with the /proc directory dir started.
