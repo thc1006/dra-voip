@@ -170,6 +170,12 @@ func TestQuarantines(t *testing.T) {
 			loseCallee(f)
 			f["blockquarantines.json"] = strings.Replace(quarantine("CleaningDeadline"), "e-u1", "e-u2", 1)
 		}, kind: "soak-quarantines", result: "fail", want: `calls ["001"] lost their callee`},
+		{name: "a lost callee, and another relay at the deadline", change: func(f files) {
+			loseCallee(f)
+			lost := quarantine("CleaningDeadline")
+			other := strings.NewReplacer("b1", "b2", "e-u1", "e-u2").Replace(lost)
+			f["blockquarantines.json"] = strings.TrimSuffix(lost, "]}") + "," + strings.TrimPrefix(other, `{"kind":"List","items":[`)
+		}, kind: "soak-quarantines", result: "fail", want: "block b2 of w1 was quarantined for CleaningDeadline"},
 		{name: "a cleaning deadline without a lost callee", change: func(f files) { f["blockquarantines.json"] = quarantine("CleaningDeadline") },
 			kind: "soak-quarantines", result: "fail", want: "no call of its relay lost its callee"},
 		{name: "a lost callee, and no evidence", change: func(f files) {
