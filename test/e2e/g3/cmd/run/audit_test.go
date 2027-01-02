@@ -32,6 +32,7 @@ import (
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/e2e/g3"
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -359,6 +360,24 @@ func TestAuditSeriesRunnerObservations(t *testing.T) {
 	}
 }
 
+// A run of one attempt is not a run of another, also under its plan and when
+// it is INVALID.
+func TestAuditSeriesRunTwice(t *testing.T) {
+	for _, m17 := range [][3]runjson.JudgmentResult{hold, {"holds", "void", "holds"}} {
+		dirs := formalM17(t, oneHead, m17, hold)
+		var ids [2]struct{ RunID string }
+		for i := range ids {
+			if err := g2.ReadJSON(filepath.Join(dirs[i], "M17", "replaced"), "run.json", &ids[i]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		dir, sums := filepath.Join(dirs[1], "M17"), []string{"series-2-attempt-2.json", "SHA256SUMS"}
+		rewrite(t, dir, ids[1].RunID, ids[0].RunID, append([]string{"replaced/run.json"}, sums...)...)
+		rewrite(t, dir, ids[1].RunID, ids[0].RunID, sums...)
+		wantNone(t, dirs, "both have the run ID")
+	}
+}
+
 // The plan has to be that of the attempt and its runs, also when all the
 // hashes are right.
 func TestAuditSeriesPlan(t *testing.T) {
@@ -391,10 +410,10 @@ func TestAuditSeriesOneCommit(t *testing.T) {
 	}
 }
 
-// Another commit in any one run is found.
-func TestOneCommit(t *testing.T) {
+// Another commit in any one run is found, and a run ID that is there twice.
+func TestCheckRuns(t *testing.T) {
 	c := g3.Case{ID: "T00", Variants: []g3.Variant{{Name: "one"}, {Name: "two"}}}
-	for other := range 7 { // none of the six runs at 6
+	for other := range 12 { // run 7 to 11 has the ID of the one before, none differs at 6
 		root := t.TempDir()
 		var evidence []string
 		files := map[string]string{}
@@ -404,14 +423,18 @@ func TestOneCommit(t *testing.T) {
 			if i == other {
 				commit = "decade"
 			}
-			files[filepath.Join(dir, "T00", c.Variants[i%2].Name, "run.json")] = `{"commits": {"test": "` + commit + `"}, "build": {"images": [{"name": "a", "id": "sha256:1"}]}}`
+			id := i
+			if i == other-6 {
+				id--
+			}
+			files[filepath.Join(dir, "T00", c.Variants[i%2].Name, "run.json")] = fmt.Sprintf(`{"runID": "run-%d", "commits": {"test": %q}, "build": {"images": [{"name": "a", "id": "sha256:1"}]}}`, id, commit)
 			if i%2 == 0 {
 				evidence = append(evidence, dir)
 			}
 		}
 		labfake.WriteFiles(t, files)
-		if err := oneBuild(c, "", evidence); (err == nil) != (other == 6) {
-			t.Errorf("run %d at another commit: %v", other, err)
+		if err := checkRuns(c, "", evidence); (err == nil) != (other == 6) {
+			t.Errorf("case %d: %v", other, err)
 		}
 	}
 }
@@ -450,12 +473,12 @@ func TestSameImages(t *testing.T) {
 			dir := filepath.Join(root, strconv.Itoa(i))
 			evidence = append(evidence, dir)
 			for name, images := range map[string]string{"one": a, "two": two} {
-				files[filepath.Join(dir, "T00", name, "run.json")] = `{"commits": {"test": "c0ffee"}, "build": {"images": [` + images + `]}, "verdict": {"value": "PASS"}}`
+				files[filepath.Join(dir, "T00", name, "run.json")] = fmt.Sprintf(`{"runID": "%s-%d", "commits": {"test": "c0ffee"}, "build": {"images": [%s]}, "verdict": {"value": "PASS"}}`, name, i, images)
 			}
 		}
 		labfake.WriteFiles(t, files)
-		if err := oneBuild(c, "", evidence); (err == nil) != tc.ok {
-			t.Errorf("%s: oneBuild() = %v, want ok %v", tc.name, err, tc.ok)
+		if err := checkRuns(c, "", evidence); (err == nil) != tc.ok {
+			t.Errorf("%s: checkRuns() = %v, want ok %v", tc.name, err, tc.ok)
 		}
 	}
 }

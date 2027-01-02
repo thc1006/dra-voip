@@ -69,7 +69,7 @@ func auditSeries(args []string, stdout, stderr io.Writer) int {
 			verdicts[s.CaseID] = append(verdicts[s.CaseID], s.Verdict)
 		}
 	}
-	if err := oneBuild(c, "", fs.Args()[1:]); err != nil {
+	if err := checkRuns(c, "", fs.Args()[1:]); err != nil {
 		_, _ = fmt.Fprintf(stderr, "%s series %d: %v\n", c.ID, *series, err)
 		return 1
 	}
@@ -114,7 +114,7 @@ func auditCheck(args []string, stdout, stderr io.Writer) int {
 		c := cases[slices.IndexFunc(cases, func(c g3.Case) bool { return c.ID == id })].OnLab()
 		sums, err := auditAttempt(c, *series, *attempt, "check", filepath.Join(fs.Arg(1), id), stderr)
 		if err == nil {
-			err = oneBuild(c, runjson.Commit(*commit), fs.Args()[1:])
+			err = checkRuns(c, runjson.Commit(*commit), fs.Args()[1:])
 		}
 		if err != nil {
 			_, _ = fmt.Fprintf(stderr, "%s: %v\n", id, err)
@@ -302,15 +302,18 @@ func auditSummary(a g1.Attempt, dir string, check []byte, stderr io.Writer) (g1.
 	return s, err
 }
 
-// oneBuild fails unless all runs of c in the evidence are of commit, or of
-// the first run's when it is empty, and each variant had the same images in
-// every attempt. Two variants may differ in their images, and a run that is
-// INVALID for c and for each case in Also may lack some.
-func oneBuild(c g3.Case, commit runjson.Commit, evidence []string) error {
+// checkRuns fails unless all runs of c in the evidence are of commit, or of
+// the first run's when it is empty, each has a run ID of its own, and each
+// variant had the same images in every attempt. Two variants may differ in
+// their images, and a run that is INVALID for c and for each case in Also may
+// lack some.
+func checkRuns(c g3.Case, commit runjson.Commit, evidence []string) error {
+	seen := map[runjson.RunID]string{}
 	images := map[string][]string{} // by variant, in its first run that is valid for a case
 	for _, dir := range evidence {
 		for _, v := range c.Variants {
 			var r struct {
+				RunID   runjson.RunID
 				Commits runjson.Commits
 				Build   struct{ Images []runjson.Image }
 				Verdict runjson.Verdict
@@ -325,6 +328,10 @@ func oneBuild(c g3.Case, commit runjson.Commit, evidence []string) error {
 			if commit == "" || r.Commits.Test != commit {
 				return fmt.Errorf("%s is of commit %q, not %q", vdir, r.Commits.Test, commit)
 			}
+			if first, ok := seen[r.RunID]; ok {
+				return fmt.Errorf("%s and %s both have the run ID %q", first, vdir, r.RunID)
+			}
+			seen[r.RunID] = vdir
 			valid := r.Verdict.Value != "INVALID"
 			for _, x := range v.Also {
 				var other struct{ Verdict runjson.Verdict }
