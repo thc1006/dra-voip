@@ -17,7 +17,6 @@ limitations under the License.
 package x04
 
 import (
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -148,7 +147,7 @@ done
 // background must not go on holding the lab lock.
 func TestX04LabLock(t *testing.T) {
 	cmd, _, _, lock := startLab(t, "main", "6", "FAKE_STUCK=b-invite")
-	children, err := os.ReadFile(fmt.Sprintf("/proc/%d/task/%[1]d/children", cmd.Process.Pid))
+	children, err := exec.Command("pgrep", "-P", strconv.Itoa(cmd.Process.Pid)).Output()
 	pid, errPID := strconv.Atoi(strings.TrimSpace(string(children)))
 	if err != nil || errPID != nil {
 		t.Fatalf("the children of timeout are %q, %v", children, err)
