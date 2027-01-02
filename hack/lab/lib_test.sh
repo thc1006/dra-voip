@@ -15,10 +15,10 @@
 # limitations under the License.
 
 # lib_test.sh checks lib.sh's log, node_restart against a fake kubectl,
-# state_db, sipp_load and media_flags against a fake ssh, g2cfg_sha256, take_block,
-# g2_call's exit status, call_media, and clock_probes with a probe that TERM does not
-# stop, with a fake of uutils' timeout, with a probe that ends early and in
-# a stopped run.
+# state_db, sipp_load and media_flags against a fake ssh, g2cfg_sha256,
+# stage_matches, take_block, g2_call's exit status, call_media, and
+# clock_probes with a probe that TERM does not stop, with a fake of uutils'
+# timeout, with a probe that ends early and in a stopped run.
 
 set -o errexit -o nounset -o pipefail
 
@@ -222,6 +222,15 @@ for f in $'a\nb\n' $'a\nb' $'a\nb\n\n'; do
   printf %s "$f" >"$T/g2.cfg"
   [[ $(g2cfg_sha256 "$T/g2.cfg") == "$(printf 'a\nb' | sha256sum | cut -d' ' -f1)" ]] || fail "g2cfg_sha256 of ${f@Q}"
 done
+
+# stage_matches refuses a name that ends in a newline, also as find's last,
+# and a grep that fails.
+mkdir "$T/listed"
+echo a >"$T/listed/a"
+(cd "$T/listed" && sha256sum a >SHA256SUMS)
+(stage=$T/listed; stage_matches) || fail "stage_matches refused a stage as SHA256SUMS lists it"
+(stage=$T/listed; find() { printf 'a\na\n\n'; }; stage_matches) && fail "stage_matches took a file named a and a newline"
+(stage=$T/listed; grep() { return 2; }; stage_matches) && fail "stage_matches took a grep that exits 2"
 
 # relay-new gets relay-1's spec, and its claim relay-1's allocation.
 claim_of() { printf 'get -n ns pod %s -o jsonpath={.status.resourceClaimStatuses[0].resourceClaimName}\nget -n ns resourceclaim -o json claim-%s\n' "$1" "$1"; }
