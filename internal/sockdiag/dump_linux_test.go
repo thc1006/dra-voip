@@ -85,6 +85,11 @@ func TestParse(t *testing.T) {
 		"short message":    nlmsg(unix.SOCK_DIAG_BY_FAMILY, unix.NLM_F_MULTI, 1, make([]byte, 40)),
 		"other type":       nlmsg(unix.NLMSG_NOOP, 0, 1, nil),
 		"past the end":     sockMsg[:40],
+		"short header":     sockMsg[:8],
+		"length 0":         make([]byte, unix.NLMSG_HDRLEN),
+		"short error code": nlmsg(unix.NLMSG_DONE, 0, 1, []byte{0, 0}),
+		"other family":     nlmsg(unix.SOCK_DIAG_BY_FAMILY, 0, 1, append([]byte{unix.AF_UNIX}, make([]byte, 71)...)),
+		"attribute of 2":   nlmsg(unix.SOCK_DIAG_BY_FAMILY, 0, 1, diagMsg(netip.MustParseAddrPort("[::1]:30000"), 7, 99, 2, 0, 11, 0)),
 	} {
 		var d Dump
 		if _, err := parse(b, 1, UDP, &d); err == nil {
@@ -118,7 +123,7 @@ func TestTruncatedDumpUnknown(t *testing.T) {
 	for name, c := range map[string]*fakeConn{
 		"no NLMSG_DONE":        {replies: [][]byte{sockMsg}},
 		"done only for IPv4":   {replies: [][]byte{sockMsg, done(1, 0)}},
-		"MSG_TRUNC":            {replies: [][]byte{sockMsg, done(1, 0)}, trunc: true},
+		"MSG_TRUNC":            {replies: [][]byte{sockMsg, done(1, 0), done(2, 0)}, trunc: true},
 		"message past the end": {replies: [][]byte{cut}},
 		"not from the kernel":  {replies: [][]byte{sockMsg, done(1, 0), done(2, 0)}, sender: 4242},
 	} {
@@ -318,8 +323,11 @@ func TestReadPortsKeepsRange(t *testing.T) {
 	if ok, retry := Occupied(d, row, UDP, first, first+11).Grantable(); err != nil || d.Complete || ok || retry {
 		t.Errorf("twelve sockets: complete %t, ok %t, retry %t, %v", d.Complete, ok, retry, err)
 	}
-	if _, err := ReadPorts(t.Context(), UDP, netip.IPv4Unspecified(), first, first+11); err == nil {
-		t.Error("ReadPorts for 0.0.0.0: no error")
+	for _, bind := range []netip.Addr{netip.IPv4Unspecified(), netip.IPv6Loopback()} {
+		_, err := ReadPorts(t.Context(), UDP, bind, first, first+11)
+		if err == nil || !strings.Contains(err.Error(), "is not an IPv4 address other than 0.0.0.0") {
+			t.Errorf("ReadPorts for %v: %v, want it refused", bind, err)
+		}
 	}
 }
 
