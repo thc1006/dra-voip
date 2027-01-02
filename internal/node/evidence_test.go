@@ -153,6 +153,21 @@ func TestCleaningEvidence(t *testing.T) {
 	}
 }
 
+// The round after the request asks again when the answer does not hold,
+// also one that comes a little early.
+func TestCleaningEvidenceNextRound(t *testing.T) {
+	tn := newTestNode(t)
+	now := int64(42)
+	tn.Boottime = func() int64 { return now }
+	tn.Monotonic = tn.Boottime
+	epoch := tn.drained(t, "t1")
+	req := tn.evidenceRound(t, epoch, nil)
+	now += int64(reconcile.Period - time.Millisecond)
+	if next := tn.evidenceRound(t, epoch, &v1alpha1.CleaningEvidence{Nonce: req, FirstToken: "t1", TokenStable: true, Unterminated: 1}); next == req {
+		t.Errorf("request %q stands after an answer that does not hold", req)
+	}
+}
+
 // An epoch never registered in Kamailio gets no request and needs no
 // answer: one that is there all the same changes nothing.
 func TestCleaningWithoutRegistration(t *testing.T) {
@@ -870,13 +885,18 @@ func TestCleaningEvidenceFloorNewBoot(t *testing.T) {
 func TestCleaningDistrusted(t *testing.T) {
 	for _, token := range []string{"", "t1"} {
 		tn := newTestNode(t)
+		now := int64(42)
+		tn.Boottime = func() int64 { return now }
 		epoch := tn.drained(t, "t1")
 		req := tn.evidenceRound(t, epoch, nil)
+		now += int64(reconcile.Period)
 		tn.evidenceRound(t, epoch, &v1alpha1.CleaningEvidence{Nonce: strings.Repeat("0", 32), Untrusted: true})
 		if b := tn.block(t); b.State != "Cleaning" {
 			t.Fatalf("block %s after an answer to another request", b.State)
 		}
-		tn.evidenceRound(t, epoch, &v1alpha1.CleaningEvidence{Nonce: req, Untrusted: true, FirstToken: token, TokenStable: true, OutOfCandidates: true})
+		if next := tn.evidenceRound(t, epoch, &v1alpha1.CleaningEvidence{Nonce: req, Untrusted: true, FirstToken: token, TokenStable: true, OutOfCandidates: true}); next != req {
+			t.Errorf("token %q: request %q after an untrusted answer to %q, want no other", token, next, req)
+		}
 		if ask, _ := tn.evidence(epoch); ask.held {
 			t.Errorf("token %q: an untrusted answer held", token)
 		}
