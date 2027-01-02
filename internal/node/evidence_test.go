@@ -230,6 +230,7 @@ func TestCleaningUnregisteredKept(t *testing.T) {
 			tn := newTestNode(t)
 			alive := true
 			epoch := tn.serving(t, &alive)
+			tn.changeEpoch(t, epoch, func(e *state.Epoch) { e.ReadyToRegister = true })
 			re := tn.recorded(t, epoch)
 			// A later registration gives no evidence of the calls before it.
 			for _, k := range []v1alpha1.RelayKamailioStatus{{Candidate: true}, {Candidate: true, Registered: true, Token: "t1"}} {
@@ -295,17 +296,22 @@ func TestCleaningUnregisteredOther(t *testing.T) {
 }
 
 // A mark that comes after the relay's end quarantines its block in
-// Cleaning and in Cooling, also once the block has cooled without a claim.
+// Cleaning and in Cooling, also once the block has cooled without a claim,
+// but not that of a relay that was never ready to register.
 func TestCleaningUnregisteredLate(t *testing.T) {
 	for _, c := range []struct {
 		from   string
 		cooled bool
-	}{{"Cleaning", false}, {"Cooling", false}, {"Cooling", true}} {
+		ready  bool
+	}{{"Cleaning", false, true}, {"Cooling", false, true}, {"Cooling", true, true}, {"Cleaning", false, false}, {"Cooling", false, false}} {
 		tn := newTestNode(t)
 		now := int64(42)
 		tn.Boottime = func() int64 { return now }
 		tn.Monotonic = tn.Boottime
 		epoch := tn.drained(t, "")
+		tn.changeEpoch(t, epoch, func(e *state.Epoch) { e.ReadyToRegister = c.ready })
+		// The second round reads the phase that the first wrote.
+		tn.evidenceRound(t, epoch, nil)
 		tn.evidenceRound(t, epoch, nil)
 		tn.cleaned(t)
 		if c.from == "Cooling" {
@@ -323,6 +329,12 @@ func TestCleaningUnregisteredLate(t *testing.T) {
 		}
 		tn.res.objs[tn.recorded(t, epoch)].Status.Kamailio.Candidate = true
 		tn.evidenceRound(t, epoch, nil)
+		if !c.ready {
+			if got := tn.block(t).State; got != c.from {
+				t.Errorf("block %s, marked in %+v; want %s", got, c, c.from)
+			}
+			continue
+		}
 		if got := tn.block(t).State; got != "Quarantined" || tn.reason(t) != "KamailioDistrusted" {
 			t.Errorf("block %s for %q, marked in %+v; want Quarantined for KamailioDistrusted", got, tn.reason(t), c)
 		}

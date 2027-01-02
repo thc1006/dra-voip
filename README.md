@@ -128,11 +128,12 @@ block is quarantined after 120 seconds, when a socket is found on its ports (a
 block never authorized may still have one on its gate port), when its media
 counter moves in the quiet window, or when Kamailio's cleaning evidence cannot
 be trusted. A Cooling block is quarantined when packets arrive, its counter
-resets, a socket is found on its ports, or its relay's RelayEpoch has
-`status.kamailio.candidate`. An Available block is quarantined when the record
-names another machine, when the local state cannot be trusted or when a witness
-shows a Kamailio dialog that the state does not expect. So are Cleaning and
-Cooling blocks, which are also quarantined when one claim is used by two Pods.
+resets, a socket is found on its ports, or its relay was ready to register and
+has `status.kamailio.candidate` in its RelayEpoch. An Available block is
+quarantined when the record names another machine, when the local state cannot
+be trusted or when a witness shows a Kamailio dialog that the state does not
+expect. So are Cleaning and Cooling blocks, which are also quarantined when one
+claim is used by two Pods.
 
 [Mermaid source](docs/diagrams/block-states-quarantine-unheld.mmd)
 
