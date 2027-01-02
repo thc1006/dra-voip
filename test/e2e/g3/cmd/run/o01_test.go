@@ -106,7 +106,7 @@ esac
 `
 
 // o01Host is worker-a's host, whose values are not those of base-lab.json.
-const o01Host = `case $1 in *"ip -4 -o addr show"*) cat <<'END'
+const o01Host = `case $1 in *"ip -4 -o addr show"*) [ -z "$LOST_SSH" ] || exit 255; cat <<'END'
 1: lo    inet 127.0.0.1/8 scope host lo
 2: enp1s0    inet 10.78.0.11/24 brd 10.78.0.255 scope global enp1s0
 3: enp2s0    inet 10.77.0.11/24 scope global enp2s0
@@ -320,13 +320,15 @@ func checkO01Inventory(t *testing.T, file string) {
 }
 
 // A set-up that does not come, a worker-a that stays down after its reboot,
-// a block that the forced stop does not quarantine or a plan that m04 does
-// not write, ends the run, which is then void and not a fail of the guide.
+// a block that the forced stop does not quarantine, a plan that m04 does not
+// write or an ssh that loses the host ends the run, which is then void and not
+// a fail of the guide.
 func TestO01LabSetup(t *testing.T) {
 	for _, tt := range []struct{ name, variant, never, env string }{
 		{"no reboot", "reboot", `did "systemctl reboot"`, "O01_SETUP=1"},
 		{"no quarantine", "retire", `did "force-stop"`, "O01_SETUP=1"},
 		{"no plan", "retire", "", "NO_PLAN=1"},
+		{"lost ssh", "retire", "", "LOST_SSH=1"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
