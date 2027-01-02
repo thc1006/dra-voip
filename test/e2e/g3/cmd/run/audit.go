@@ -331,11 +331,13 @@ func oneBuild(c g3.Case, commit runjson.Commit, evidence []string) error {
 }
 
 // ofThree is a case's verdict from those of its three attempts, as
-// docs/acceptance.md gives it. The runner leaves no BLOCKED one.
+// docs/acceptance.md gives it. Only g2path.sh leaves a BLOCKED one.
 func ofThree(v []runjson.VerdictValue) runjson.VerdictValue {
 	switch {
 	case slices.Contains(v, "INVALID"):
 		return "INVALID"
+	case slices.Contains(v, "BLOCKED"):
+		return "BLOCKED"
 	case v[0] == v[1] && v[1] == v[2]:
 		return v[0]
 	}

@@ -26,6 +26,7 @@ limitations under the License.
 //
 //	run -env=lab -stage=STAGE -evidence=EVIDENCE [-lab-state=DIR -dry-run -keep-failed -preflight] [-series=S -attempt=N -seed=SEED -purpose=check|formal] CASE [VARIANT...]
 //	run audit-series [-series=S] CASE EVIDENCE1 EVIDENCE2 EVIDENCE3
+//	run audit-path OUT1 OUT2 OUT3
 //	run audit-check -commit=SHA [-series=S -attempt=N] CASE|core EVIDENCE
 //	run audit-pairs B01|B02 EVIDENCE...
 //	run plan-pairs [-series=S -seed=SEED] B01|B02
@@ -39,6 +40,7 @@ limitations under the License.
 // it nor keep the lab. With -preflight a check on the lab starts only if
 // the preflight of a formal attempt passes.
 //
+// audit-path prints the verdict of a formal series of hack/lab/g2path.sh.
 // audit-series reads the three attempts of a formal series on the lab and
 // prints the verdict of the case and of each case in Also. It exits 1
 // unless all of them are PASS. audit-check does so for one check of all
@@ -342,6 +344,9 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "audit-path" {
+		return auditPath(args[1:], stdout, stderr)
+	}
 	if len(args) > 0 && args[0] == "audit-series" {
 		return auditSeries(args[1:], stdout, stderr)
 	}
