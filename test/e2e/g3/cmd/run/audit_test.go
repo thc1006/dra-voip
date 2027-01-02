@@ -149,7 +149,7 @@ func TestAuditSeriesRefuses(t *testing.T) {
 	if code := run(t.Context(), append(args, dirs[0], dirs[2], dirs[1]), io.Discard, io.Discard); code != 1 {
 		t.Errorf("attempts 1, 3 and 2 in place of 1 to 3: exit status %d, want 1", code)
 	}
-	for _, name := range []string{"plan.json", "series-2-attempt-2.json", "listen/run.json", "listen/driver.log",
+	for _, name := range []string{"plan.json", "series-2-attempt-2.json", "listen/run.json", "listen/driver.log", "bound/driver.log",
 		"also/NG04/series-2-attempt-2.json", "also/NG04/listen/run.json"} {
 		wantRefused(t, append(args, dirs...), filepath.Join(dirs[1], "M17", name), "", " ")
 	}
