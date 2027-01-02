@@ -86,9 +86,10 @@ func connect(t *testing.T, c plan.Client) *string {
 }
 
 func TestKubeconfigFlag(t *testing.T) {
-	c := &fakeClient{}
+	c := &fakeClient{created: []*plan.Record{{Name: "lab.10.77.0.11",
+		Owners: []plan.Owner{{MachineUUID: machine, NodeName: "w1", Incarnation: 1, Reason: "enroll"}}}}}
 	for _, args := range [][]string{
-		{"enroll", "-realm", "lab", "-ip", "10.77.0.11", "-node", "w1", "-machine-uuid-from", "file", "-source", uuidFile(t, machine), "-statement", "a new address"},
+		{"enroll", "-realm", "lab", "-ip", "10.77.0.12", "-node", "w2", "-machine-uuid-from", "file", "-source", uuidFile(t, machine), "-statement", "a new address"},
 		{"reenroll", "-realm", "lab", "-ip", "10.77.0.11", "-node", "w1", "-machine-uuid", machine, "-incarnation", "3"},
 	} {
 		kubeconfig := connect(t, c)
@@ -285,7 +286,7 @@ func TestMainRetireDisablesSet(t *testing.T) {
 
 func TestMainTransfer(t *testing.T) {
 	c := &fakeClient{created: []*plan.Record{{Name: "lab.10.77.0.11",
-		Owners: []plan.Owner{{MachineUUID: machine, NodeName: "w1", Incarnation: 1, Reason: "enroll"}}}}}
+		Owners: []plan.Owner{{MachineUUID: machine, NodeName: "w1", Incarnation: 3, Reason: "reenroll"}}}}}
 	connect(t, c)
 	var stdout, stderr bytes.Buffer
 	args := []string{"transfer", "-realm", "lab", "-ip", "10.77.0.11", "-node", "w1", "-machine-uuid", machine, "-statement", "no other copy"}

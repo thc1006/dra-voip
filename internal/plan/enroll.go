@@ -131,8 +131,9 @@ type EnrollOptions struct {
 
 // Enroll creates the EndpointOwnership of o.LocalIP, owned by o.Node. An
 // incarnation must be one the node sent in a ReenrollNeeded Event. Without
-// one it needs the statement, which the owner keeps as its fencing reference,
-// and no node may have reported the record gone.
+// one it needs the statement, which the owner keeps as its fencing reference.
+// No node may have reported the record at a later incarnation, or at the same
+// one for another machine.
 func Enroll(ctx context.Context, c Client, o EnrollOptions) error {
 	if o.Incarnation < 0 {
 		return fmt.Errorf("incarnation %d is negative", o.Incarnation)
@@ -152,8 +153,9 @@ func Enroll(ctx context.Context, c Client, o EnrollOptions) error {
 	if o.Incarnation > 0 {
 		err = reportedBy(ctx, c, o.Node, endpoint.EnrollReport(name, o.MachineUUID, o.Incarnation))
 		owner.Incarnation, owner.Reason = o.Incarnation, "reenroll"
-	} else {
-		err = reportedGone(ctx, c, name)
+	}
+	if err == nil {
+		err = reportedLater(ctx, c, name, o.MachineUUID, o.Incarnation)
 	}
 	if err != nil {
 		// An earlier run's create may have succeeded unseen, and the
@@ -200,17 +202,22 @@ func reportedBy(ctx context.Context, c Client, node, want string) error {
 	return nil
 }
 
-// reportedGone fails if any node sent a ReenrollNeeded Event that reports
-// record name gone, naming the incarnation to enroll it with.
-func reportedGone(ctx context.Context, c Client, name string) error {
+// reportedLater fails if a node sent a ReenrollNeeded Event that reports
+// record name at an incarnation above inc, or at inc for another machine than
+// uuid. It quotes one with the highest incarnation.
+func reportedLater(ctx context.Context, c Client, name, uuid string, inc int64) error {
 	got, err := c.Reports(ctx, "", endpoint.ReenrollReason)
 	if err != nil {
 		return err
 	}
+	var latest string
 	for _, msg := range got {
-		if r, uuid, inc, ok := endpoint.ParseEnrollReport(msg); ok && r == name {
-			return fmt.Errorf("the node of machine %s reported %s gone: enroll it on that node with incarnation %d", uuid, name, inc)
+		if r, u, i, ok := endpoint.ParseReport(msg); ok && r == name && (i > inc || i == inc && u != uuid) {
+			latest, inc = msg, i
 		}
+	}
+	if latest != "" {
+		return fmt.Errorf("a node reported %q; settle that first", latest)
 	}
 	return nil
 }
@@ -234,7 +241,9 @@ type Ack struct {
 // record of o.LocalIP and acknowledges the record's conflicts in the same
 // write. The node must have sent that owner in a ReenrollNeeded Event, and a
 // record that another machine owns needs the reference of that one's fencing.
-// Run again, it appends nothing.
+// No node may have reported the record at a later incarnation, or at the same
+// one for another machine.
+// Run again, it writes nothing, and fails on conflicts that came since.
 func Reenroll(ctx context.Context, c Client, o ReenrollOptions) (Ack, error) {
 	if o.Incarnation < 1 {
 		return Ack{}, fmt.Errorf("incarnation %d is below 1", o.Incarnation)
@@ -263,16 +272,25 @@ func Reenroll(ctx context.Context, c Client, o ReenrollOptions) (Ack, error) {
 		n := len(r.Owners)
 		switch {
 		case n > 0 && sameOwner(r.Owners[n-1], mine):
-			// An earlier run appended it; it may have lost the reply.
-			if r.ConflictAck == r.Conflicts {
-				return a, nil
+			// An earlier run appended it and acknowledged the conflicts
+			// then; it may have lost the reply. Later ones are not its own.
+			if err := reportedLater(ctx, c, name, o.MachineUUID, o.Incarnation); err != nil {
+				return Ack{}, err
 			}
+			if r.ConflictAck != r.Conflicts {
+				return Ack{}, fmt.Errorf("%s was reenrolled on node %s at incarnation %d, and has %d conflicts since; "+
+					"look at them, then run ack-conflicts", name, o.Node, o.Incarnation, r.Conflicts-r.ConflictAck)
+			}
+			return a, nil
 		case n > 0 && o.Incarnation <= r.Owners[n-1].Incarnation:
 			return Ack{}, fmt.Errorf("%s is %s; a reenroll needs a later incarnation", name, describe(r.Owners))
 		case n > 0 && r.Owners[n-1].MachineUUID != o.MachineUUID && o.FencingRef == "":
 			return Ack{}, fmt.Errorf("%s is %s; a reenroll on another machine needs the reference of that machine's fencing", name, describe(r.Owners))
 		default:
 			if err := reportedBy(ctx, c, o.Node, endpoint.ReenrollReport(name, o.MachineUUID, o.Incarnation)); err != nil {
+				return Ack{}, err
+			}
+			if err := reportedLater(ctx, c, name, o.MachineUUID, o.Incarnation); err != nil {
 				return Ack{}, err
 			}
 			mine.At = now()
