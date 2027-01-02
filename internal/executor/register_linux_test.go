@@ -531,7 +531,7 @@ func TestMarkWaits(t *testing.T) {
 
 // While the record is lost, the relays that Kamailio has evidence counters of
 // are marked without their SetAuthority. A mark that fails is tried again after
-// the recovery, or after a restart of Kamailio.
+// the recovery, or after a restart of Kamailio, which marks the other too.
 func TestMarkLost(t *testing.T) {
 	down := errors.New("etcdserver: request timed out")
 	for name, c := range map[string]struct{ fails, restart bool }{"marked": {}, "fails, recovery": {fails: true}, "fails, restart": {true, true}} {
@@ -562,8 +562,8 @@ func TestMarkLost(t *testing.T) {
 		}
 		e.kube.RelayEpochs = fakeEpochs{api}
 		_ = e.reconcile(t.Context())
-		if a, b := api.epochs[0].Status.Kamailio.Candidate, api.epochs[1].Status.Kamailio.Candidate; !a || b {
-			t.Errorf("%s: then the candidate marked %t, the other relay %t; want true, false", name, a, b)
+		if a, b := api.epochs[0].Status.Kamailio.Candidate, api.epochs[1].Status.Kamailio.Candidate; !a || b != c.restart {
+			t.Errorf("%s: then the candidate marked %t, the other relay %t; want true, %t", name, a, b, c.restart)
 		}
 	}
 }
@@ -857,8 +857,8 @@ func TestMarkLostNoList(t *testing.T) {
 }
 
 // A record of another token is lost, but the relays that its sets have or left
-// are marked, also after a recovery or a restart of Kamailio, except one that
-// was never a candidate.
+// are marked, also after a recovery or a restart of Kamailio. One that was
+// never a candidate in that record is marked only after a restart.
 func TestMarkAnotherToken(t *testing.T) {
 	for name, end := range map[string]func(*Executor, *fakeCtl, *fakeAPI){
 		"lost": func(*Executor, *fakeCtl, *fakeAPI) {},
@@ -897,10 +897,34 @@ func TestMarkAnotherToken(t *testing.T) {
 		end(e, ctl, api)
 		api.epochErr = nil
 		_ = e.reconcile(t.Context())
-		for i, want := range []bool{true, true, true, false, true, true} {
+		for i, want := range []bool{true, true, true, strings.HasPrefix(name, "restart"), true, true} {
 			if got := api.epochs[i]; got.Status.Kamailio.Candidate != want {
 				t.Errorf("%s: %s marked %t, want %t", name, got.Name, !want, want)
 			}
+		}
+	}
+}
+
+// A record marked lost may lack relays. When Kamailio restarts, those that
+// drain or have ended are marked with the record's own, except one whose
+// SetAuthority was never acknowledged.
+func TestMarkLostRestarted(t *testing.T) {
+	e, ctl, api := applier(t)
+	first := api.epochs[0]
+	api.epochs = nil
+	for claim, phase := range map[string]string{"claim-0": "Draining", "claim-1": "Draining", "claim-2": "Registrable", "claim-3": "Registrable"} {
+		re := first
+		re.Name, re.Spec.ClaimUID, re.Status.Node.Phase = claim, claim, phase
+		api.epochs = append(api.epochs, re)
+	}
+	store(t, e, Record{Lost: true, LostTerm: 3, TermUID: "uid-1", Unmarked: []string{"claim-2:" + epoch}})
+	restart(ctl)
+	_ = e.reconcile(t.Context())
+	// set-7 names claim-1.
+	for _, re := range api.epochs {
+		want := re.Name == "claim-0" || re.Name == "claim-2"
+		if got := re.Status.Kamailio.Candidate; got != want {
+			t.Errorf("%s marked %t, want %t", re.Name, got, want)
 		}
 	}
 }
