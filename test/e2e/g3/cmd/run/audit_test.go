@@ -346,6 +346,19 @@ func TestAuditSeriesOtherAlso(t *testing.T) {
 	wantNone(t, dirs, "has another run than")
 }
 
+// What the runner observed is the same for each case.
+func TestAuditSeriesRunnerObservations(t *testing.T) {
+	for _, kind := range []string{"g3-driver", "g3-record"} {
+		dirs := formalM17(t, oneHead, [3]runjson.JudgmentResult{"fail", "holds", "holds"}, hold)
+		dir := filepath.Join(dirs[0], "M17")
+		holds := fmt.Sprintf("%q,\n      \"result\": \"holds\"", kind)
+		void := strings.Replace(holds, "holds", "void", 1)
+		rewrite(t, dir, holds, void, "listen/verdict.json")
+		rewrite(t, dir, holds, void, "listen/run.json", "series-2-attempt-1.json", "SHA256SUMS")
+		wantNone(t, dirs, "has another run than")
+	}
+}
+
 // The plan has to be that of the attempt and its runs, also when all the
 // hashes are right.
 func TestAuditSeriesPlan(t *testing.T) {
