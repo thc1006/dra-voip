@@ -25,16 +25,21 @@ import (
 
 // TestPython runs the tests of the Python tools next to this package.
 func TestPython(t *testing.T) {
-	for _, dir := range []string{"m07timeline"} {
+	for dir, inputs := range map[string][]string{
+		"m07timeline": {"m07timeline/*.py"},
+		"x03study":    {"x03study/*.py", "../../media/kamailiocfg/*_test.go"},
+	} {
 		t.Run(dir, func(t *testing.T) {
 			// go test runs again only for files that this process has read.
-			files, err := filepath.Glob(filepath.Join(dir, "*.py"))
-			if err != nil || len(files) == 0 {
-				t.Fatalf("%s has the Python files %q, %v", dir, files, err)
-			}
-			for _, file := range files {
-				if _, err := os.ReadFile(file); err != nil {
-					t.Fatal(err)
+			for _, glob := range inputs {
+				files, err := filepath.Glob(glob)
+				if err != nil || len(files) == 0 {
+					t.Fatalf("%s gives the files %q, %v", glob, files, err)
+				}
+				for _, file := range files {
+					if _, err := os.ReadFile(file); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 			out, err := exec.CommandContext(t.Context(), "python3", "-I", "-B", "-m", "unittest", "discover", "-s", dir).CombinedOutput()
