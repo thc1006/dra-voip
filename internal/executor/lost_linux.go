@@ -250,9 +250,12 @@ func (e *Executor) clearUnread(ctx context.Context) error {
 // markLost replaces the record by one that says it is lost at the
 // ControlTerm's term, so that a restarted executor knows that term too,
 // and returns it. It keeps the relays of r, which is empty if the record does
-// not load, and adds those of counted, also to a record that says so already.
+// not load, and adds those of counted and leftRelays, also to a record that
+// says so already.
 // On an error, the next try writes the same term.
 func (e *Executor) markLost(ctx context.Context, r Record) (Record, error) {
+	// The API server may be slow. closeAdmission reports an error of this.
+	_ = e.setGate(ctx, 0)
 	if !r.Lost {
 		if e.foundLost == nil {
 			ct, err := e.kube.ControlTerms.Get(ctx, e.kube.Term)
@@ -269,8 +272,9 @@ func (e *Executor) markLost(ctx context.Context, r Record) (Record, error) {
 		}
 	}
 	relays, err := e.counted(ctx)
-	r.Unmarked = compact(append(r.Unmarked, relays...))
-	return r, errors.Join(err, e.save(r))
+	left, lerr := e.leftRelays(ctx)
+	r.Unmarked = compact(slices.Concat(r.Unmarked, relays, left))
+	return r, errors.Join(err, lerr, e.save(r))
 }
 
 // counted returns the relays that Kamailio has a live call or evidence
