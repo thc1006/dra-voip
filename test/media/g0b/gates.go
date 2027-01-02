@@ -92,6 +92,7 @@ type HostFacts struct {
 	ProbeCounterBefore, ProbeCounterAfter uint64
 	LibvirtRulesSHA256                    string
 	Routes                                []RouteCheck
+	Compaction                            map[string]uint64
 }
 
 // RouteCheck is the route to one lab VM's management address.
@@ -162,6 +163,7 @@ func hostGates(ctx context.Context, d Deps) (h HostFacts, ran, why []string) {
 	// Recorded only. A host whose CPU flags cannot be read counts as a VM.
 	h.Clocksource, _ = clock.Clocksource(hostRoot)
 	h.BareMetal, _ = clock.BareMetal(hostRoot)
+	h.Compaction = compaction()
 	out, err := d.host(ctx, "env", "LC_ALL=C", "virsh", "-c", "qemu:///system", "version")
 	h.Libvirt, h.QEMU = versionOf(out, "Using library: libvirt "), versionOf(out, "Running hypervisor: QEMU ")
 	take("libvirt-version", err, when(h.Libvirt != base.Libvirt || h.QEMU != base.QEMU || h.Libvirt == "",
