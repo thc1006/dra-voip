@@ -92,6 +92,10 @@ class Timeline(unittest.TestCase):
                 self.sipp(*rows, first=first)
                 self.assertEqual(self.analyze()["errors"], ["new-call.json: new-call.json and new.csv differ"])
 
+    def test_number_of_calls_that_differs(self):
+        self.put("new-call.json", '{"placed": 8, "firstCompleted": 1050}')
+        self.assertEqual(self.analyze()["errors"], ["new-call.json: new-call.json and new.csv have different numbers of calls"])
+
     def test_bad_call_files(self):
         for name, bad in ("new-call.json", "[]"), ("new.csv", "CurrentTime;SuccessfulCall(C)\n1050;2\n"):
             with self.subTest(name):

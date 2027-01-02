@@ -128,11 +128,11 @@ def pod(raw):
 
 
 def completed(raw):
-    """The time of each row of SIPp's statistics, and the calls completed by then."""
-    rows = [(epoch(r["CurrentTime"].split("\t")[2]), int(r["SuccessfulCall(C)"]))
+    """The time of each row of SIPp's statistics, and the calls placed and completed by then."""
+    rows = [(epoch(r["CurrentTime"].split("\t")[2]), int(r["TotalCallCreated"]), int(r["SuccessfulCall(C)"]))
             for r in csv.DictReader(raw.splitlines(), delimiter=";")]
     require(rows, "no rows")
-    times = [at for at, _ in rows]
+    times = [at for at, _, _ in rows]
     require(times == sorted(times), "the rows are out of order")
     return rows
 
@@ -142,13 +142,14 @@ def calls(raw, rows, up, gaps):
     new = json.loads(raw)
     if new.get("ended"):
         gaps.append("SIPp or its UAS ended early")
-    done = next((i for i, (_, n) in enumerate(rows) if n), None)
+    done = next((i for i, (_, _, n) in enumerate(rows) if n), None)
     out = {"placed": new["placed"], "first_completed_ns": None}
     if done is None:
         gaps.append("SIPp completed no call")
     else:
-        times = [at - up for at, _ in rows[max(done - 1, 0):done + 1]]
+        times = [at - up for at, _, _ in rows[max(done - 1, 0):done + 1]]
         out["first_completed_ns"] = times if done else [None, *times]
+    require(new["placed"] == rows[-1][1], "new-call.json and new.csv have different numbers of calls")
     first = new["firstCompleted"]
     require((first is None) == (done is None) and (first is None or abs(epoch(first) - up - times[-1]) < 1000),
             "new-call.json and new.csv differ")
