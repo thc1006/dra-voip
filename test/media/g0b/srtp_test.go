@@ -119,11 +119,17 @@ func newSRTPRun(t *testing.T, dir, variant string) *srtpRun {
 
 func (s *srtpRun) pkt(t *testing.T, from, to netip.AddrPort, seq byte) capture.UDP {
 	t.Helper()
+	return s.pktOf(t, from, to, seq, 0xff)
+}
+
+// pktOf is pkt with the payload audio.
+func (s *srtpRun) pktOf(t *testing.T, from, to netip.AddrPort, seq, audio byte) capture.UDP {
+	t.Helper()
 	c, err := srtp.New(s.keys[from])
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := c.Protect([]byte{0x80, 0, 0, seq, 0, 0, 0, seq, 0, 0, 0, 7, 0xff}, 0)
+	b, err := c.Protect([]byte{0x80, 0, 0, seq, 0, 0, 0, seq, 0, 0, 0, 7, audio}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
