@@ -87,6 +87,8 @@ func TestRun(t *testing.T) {
 			code: 1, stderr: `extra UA "225:0" is not LAST_OCTET:PORT`},
 		{name: "extra UA in a call", args: []string{"call", "-network", "dravoip-g1-x", "-subnet", "10.89.0.0/24", "-kamailio", "10.89.0.4", "-out", "o", "-extra", "225:5060"},
 			code: 2, stderr: "usage: path ualist"},
+		{name: "ualist that loses a callee", args: []string{"ualist", "-subnet", "10.89.0.1/24", "-kamailio", "10.89.0.4", "-lose-callee"},
+			code: 2, stderr: "usage: path ualist"},
 		{name: "ualist of eleven", args: []string{"ualist", "-subnet", "10.89.0.1/24", "-kamailio", "10.89.0.4", "-uas", "11"},
 			code: 1, stderr: "path: 11 UAs, want 1 to 10"},
 		{name: "new call among two UAs", args: []string{"call", "-network", "dravoip-g1-x", "-subnet", "10.89.0.0/24", "-kamailio", "10.89.0.4", "-out", t.TempDir(), "-call", "new"},

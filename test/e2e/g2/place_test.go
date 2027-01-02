@@ -52,6 +52,10 @@ func fakeRuntime(calls *[]string, fail, exit1, cancelAt string, cancel func()) *
 			call = "rm " + args[2]
 		case args[0] == "exec" && args[2] == "timeout" && args[len(args)-1] == acked:
 			call = "acked " + args[1] + " " + args[3]
+		case args[0] == "exec" && args[2] == "timeout" && args[len(args)-1] == confirmed:
+			call = "confirmed " + args[1] + " " + args[3]
+		case args[0] == "stop":
+			call = "stop " + args[2] + " " + args[3]
 		case args[0] == "exec" && args[2] == "timeout":
 			call = "ended " + args[1] + " " + args[3]
 		case args[0] == "exec" && strings.Contains(args[len(args)-1], "printf"):
@@ -82,6 +86,7 @@ func TestPlace(t *testing.T) {
 	a, b := "dravoip-g2-e2e-ua-a", "dravoip-g2-e2e-ua-b"
 	for _, tc := range []struct {
 		name  string
+		lose  bool
 		fail  string   // the call that fails, if any
 		stop  string   // the call during which the context is canceled, if any
 		exit1 string   // the container that exits with 1, if any
@@ -102,6 +107,10 @@ func TestPlace(t *testing.T) {
 			err: "ua-b's call got no ACK and did not end within 40 s"},
 		{name: "callee does not quit", fail: "quit " + b, want: []string{"run " + b, "run " + a, "ended " + a + " 50", "acked " + b + " 40", "quit " + a, "wait " + a, "quit " + b, "rm " + b, "rm " + a}, err: b + ": cannot send q"},
 		{name: "callee exits with 1", exit1: b, want: []string{"run " + b, "run " + a, "ended " + a + " 50", "acked " + b + " 40", "quit " + a, "wait " + a, "quit " + b, "wait " + b, "rm " + b, "rm " + a}, err: b + " exited with 1, want 0"},
+		{name: "callee lost", lose: true, want: []string{"run " + b, "run " + a, "confirmed " + b + " 40", "stop 0 " + b, "ended " + a + " 60", "quit " + a, "wait " + a, "rm " + b, "rm " + a}},
+		{name: "callee to lose has no call", lose: true, fail: "confirmed " + b + " 40", want: []string{"run " + b, "run " + a, "confirmed " + b + " 40", "quit " + a, "wait " + a, "rm " + b, "rm " + a},
+			err: "ua-b's call was not up within 40 s"},
+		{name: "callee does not stop", lose: true, fail: "stop 0 " + b, want: []string{"run " + b, "run " + a, "confirmed " + b + " 40", "stop 0 " + b, "rm " + b, "rm " + a}, err: "failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls []string
@@ -116,7 +125,7 @@ func TestPlace(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			err := Place(ctx, fakeRuntime(&calls, tc.fail, tc.exit1, tc.stop, cancel), top, dir, c)
+			err := Place(ctx, fakeRuntime(&calls, tc.fail, tc.exit1, tc.stop, cancel), top, dir, c, tc.lose)
 			if tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
 				t.Errorf("Place() = %v, want %q", err, tc.err)
 			}
@@ -135,22 +144,27 @@ func TestPlace(t *testing.T) {
 
 // For an empty line pjsua's console prints its menu, here only the menu's
 // end, and then its calls. It also shows the messages pjsua sends.
-func TestAcked(t *testing.T) {
+func TestConsoleWaits(t *testing.T) {
 	const menu = "|  sleep MS     echo [0|1|txt]  |\n+=====+\n"
 	connecting := menu + "You have 1 active call\nCurrent call id=0 to <sip:ua-a@10.89.0.221> [CONNECTING]\n>>> "
+	up := menu + "You have 1 active call\nCurrent call id=0 to <sip:ua-a@10.89.0.221> [CONFIRMED]\n>>> "
 	const resent = "14:00:57.022  pjsua_core.c  .TX 1058 bytes Response msg 200/INVITE/cseq=2\nSIP/2.0 200 OK\nCSeq: 2 INVITE\nContent-Length: 0\n\n\n--end msg--\n"
 	for _, tc := range []struct {
 		name   string
+		script string
 		before string // the console at first
 		after  string // the console after the first question, if it changes
 		waits  bool   // until it is killed
 	}{
-		{name: "the call ended", before: connecting + menu + "You have 0 active call\n>>> "},
-		{name: "the call goes on", before: menu + "You have 1 active call\nCurrent call id=0 to <sip:ua-a@10.89.0.221> [CONFIRMED]\n>>> "},
-		{name: "no ACK", before: connecting, waits: true},
-		{name: "no ACK, and the 200 sent again", before: connecting + resent, waits: true},
-		{name: "no call list yet", before: resent, waits: true},
-		{name: "no ACK, then ended", before: connecting, after: connecting + menu + "You have 0 active call\n>>> "},
+		{name: "the call ended", script: acked, before: connecting + menu + "You have 0 active call\n>>> "},
+		{name: "the call goes on", script: acked, before: up},
+		{name: "no ACK", script: acked, before: connecting, waits: true},
+		{name: "no ACK, and the 200 sent again", script: acked, before: connecting + resent, waits: true},
+		{name: "no call list yet", script: acked, before: resent, waits: true},
+		{name: "no ACK, then ended", script: acked, before: connecting, after: connecting + menu + "You have 0 active call\n>>> "},
+		{name: "up", script: confirmed, before: connecting, after: connecting + up},
+		{name: "not up yet", script: confirmed, before: connecting, waits: true},
+		{name: "up no more", script: confirmed, before: up + menu + "You have 0 active call\n>>> ", waits: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -169,11 +183,11 @@ exec /bin/sleep 0.05
 			if tc.after != "" {
 				write("after", tc.after)
 			}
-			cmd := exec.CommandContext(t.Context(), "timeout", "2", "sh", "-c", strings.ReplaceAll(acked, "/run/pjsua", dir))
+			cmd := exec.CommandContext(t.Context(), "timeout", "2", "sh", "-c", strings.ReplaceAll(tc.script, "/run/pjsua", dir))
 			cmd.Env = append(os.Environ(), "RUN="+dir, "PATH="+dir+":"+os.Getenv("PATH"))
 			out, err := cmd.CombinedOutput()
 			if waited := cmd.ProcessState.ExitCode() == 124; waited != tc.waits || !tc.waits && err != nil {
-				t.Errorf("acked: %v, output %q, want it to wait on: %v", err, out, tc.waits)
+				t.Errorf("the wait: %v, output %q, want it to wait on: %v", err, out, tc.waits)
 			}
 		})
 	}
@@ -185,7 +199,7 @@ func TestPlaceChecksTheCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	var calls []string
-	err = Place(t.Context(), fakeRuntime(&calls, "", "", "", nil), top, t.TempDir(), g0a.Call{Caller: "ua-a", Callee: "ua-c", Duration: 20 * time.Second})
+	err = Place(t.Context(), fakeRuntime(&calls, "", "", "", nil), top, t.TempDir(), g0a.Call{Caller: "ua-a", Callee: "ua-c", Duration: 20 * time.Second}, false)
 	if err == nil || len(calls) != 0 {
 		t.Errorf("Place() of a call to ua-c = %v after %q, want an error and no container", err, calls)
 	}
