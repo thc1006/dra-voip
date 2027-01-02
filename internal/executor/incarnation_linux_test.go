@@ -752,9 +752,12 @@ func TestNewIncarnationEachSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	r, err := e.Load()
+	if err != nil || len(r.Sets) != 3 {
+		t.Fatalf("record %+v, %v; want three sets", r, err)
+	}
 	for id, a := range r.Sets {
-		if err != nil || !a.Pending {
-			t.Errorf("set %d: %+v, %v; want it pending", id, a, err)
+		if !a.Pending {
+			t.Errorf("set %d: %+v; want it pending", id, a)
 		}
 	}
 }
