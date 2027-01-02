@@ -1044,6 +1044,45 @@ func TestTransferAfterRestoreToUninitialized(t *testing.T) {
 	}
 }
 
+// An Untrusted block of a transferred record is not granted, and a round
+// moves it to Quarantined.
+func TestTransferUntrustedBlock(t *testing.T) {
+	for _, start := range []bool{false, true} {
+		tn := newStartNode(t)
+		first := tn.record()
+		if err := tn.reconcileStart(t.Context(), first); err != nil {
+			t.Fatal(err)
+		}
+		tn.transferTo(2)
+		now := tn.Ledger.Now
+		tn.Ledger.Now = func() time.Time {
+			if g, err := tn.gen(t); err == nil && g.Incarnation == 2 {
+				tn.Ledger.frozen = now().Add(time.Hour)
+			}
+			return now()
+		}
+		if err := tn.startOrRound(t, start); !errors.Is(err, reconcile.ErrRetry) {
+			t.Fatalf("start %t: %v with the isolation refused, want ErrRetry", start, err)
+		}
+		tn.Ledger.Now, tn.Ledger.frozen = now, time.Time{}
+		tn.restore(first)
+		if err := tn.startOrRound(t, true); err != nil {
+			t.Fatal(err)
+		}
+		tn.transferTo(2)
+		if err := errors.Join(tn.startOrRound(t, true), tn.AddBlocks(t.Context())); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tn.prepare(t); err == nil || !strings.Contains(err.Error(), BlockNotAvailable) {
+			t.Errorf("start %t: Prepare: %v, want %s", start, err, BlockNotAvailable)
+		}
+		tn.round(t)
+		if b := tn.block(t); b.State != "Quarantined" {
+			t.Errorf("start %t: block %s after a round, want Quarantined", start, b.State)
+		}
+	}
+}
+
 // An isolation stores the claims that the owners retired, whether it creates
 // the record or finds it without an acked generation.
 func TestIsolationStoresOwnersRetired(t *testing.T) {

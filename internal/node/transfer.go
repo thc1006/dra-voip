@@ -22,7 +22,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"slices"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/proc"
@@ -42,7 +41,6 @@ func (n *Node) transfer(ctx context.Context, eo *v1alpha1.EndpointOwnership) err
 	if err != nil {
 		return errors.Join(err, n.killHolders(ctx, eo, blocks))
 	}
-	given, _ := allBlocks(eo) // toIsolate had no error
 	inc := eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation
 	err = n.Ledger.update(ctx, func(tx *ledgerTx) error {
 		if err := n.addOwnersRetired(tx, eo); err != nil {
@@ -65,13 +63,12 @@ func (n *Node) transfer(ctx context.Context, eo *v1alpha1.EndpointOwnership) err
 		if err := tx.tx.CreateRecord(n.Record, state.Gen{Incarnation: uint64(inc), FirstSeq: next, NextSeq: next}); err != nil {
 			return err
 		}
-		// The new record also has the blocks that no entry of eo gives, for
-		// this and any later isolation.
+		// The new record has every block, and none of them is granted.
 		for _, b := range blocks {
-			if !slices.Contains(given, b) {
-				if err := tx.tx.AddBlock(n.Record, n.fromStatus(eo, b)); err != nil {
-					return err
-				}
+			r := n.fromStatus(eo, b)
+			r.Untrusted = r.State == "Available"
+			if err := tx.tx.AddBlock(n.Record, r); err != nil {
+				return err
 			}
 		}
 		return nil
