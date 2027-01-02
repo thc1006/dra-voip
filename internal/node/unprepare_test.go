@@ -122,6 +122,20 @@ func TestUnpreparePublishesTaint(t *testing.T) {
 	}
 }
 
+// Unprepare publishes an Available block that the record does not list
+// Frozen.
+func TestUnpreparePublishesUnlistedFrozen(t *testing.T) {
+	tn, _, other, taints := publishAvailable(t)
+	tn.mustPrepare(t)
+	tn.unlist(other)
+	if err := errors.Join(tn.RetireBlocks(t.Context()), tn.unprepare(t, testUID)); err != nil {
+		t.Fatal(err)
+	}
+	if want := (taintsPlugin{testBlock: "Cleaning", other: "Frozen"}); !maps.Equal(taints, want) {
+		t.Errorf("published taints %v, want %v", taints, want)
+	}
+}
+
 // An authorized relay that has not ended keeps its config directory and
 // socket; its block moves on when the relay ends (design L301).
 func TestUnprepareKeepsConfigWhileRelayAlive(t *testing.T) {
