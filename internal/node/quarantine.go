@@ -360,13 +360,17 @@ func (n *Node) blockQuarantine(ctx context.Context, event ids.EventID) error {
 const maxOpenCalls = 256
 
 // openCalls returns the call-ids that the journal of claim uid's relay
-// leaves open, the first maxOpenCalls of them. A relay that ended before
-// its RTPengine started, or none, has no journal.
+// leaves open, the first maxOpenCalls of them, also once CollectEpochs set
+// the journal aside. A relay that ended before its RTPengine started, or
+// none, has no journal.
 func (n *Node) openCalls(uid string) []string {
 	if uid == "" {
 		return nil
 	}
 	calls, err := journal.OpenCalls(filepath.Join(n.Journal, uid, files.JournalName))
+	if errors.Is(err, fs.ErrNotExist) {
+		calls, err = journal.OpenCalls(filepath.Join(files.AsideJournalDir(n.Journal, uid), files.JournalName))
+	}
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		slog.Warn("the relay's open calls may be incomplete", "claim", uid, "open", len(calls), "err", err)
 	}
