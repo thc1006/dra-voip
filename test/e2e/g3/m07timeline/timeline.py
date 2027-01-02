@@ -155,6 +155,13 @@ def calls(raw, rows, up, gaps):
     return out
 
 
+def refused(raw, gaps):
+    """The calls that Kamailio refused since its gate was shut, by SIPp's error log."""
+    if not raw:
+        gaps.append("uac-new.err is empty")
+    return raw.count("received 'SIP/2.0 503 Not Ready")
+
+
 def analyze(root):
     gaps, errors = [], []
 
@@ -185,7 +192,7 @@ def analyze(root):
     }
     rows = read("new.csv", completed)
     out["calls"] = read("new-call.json", lambda raw: calls(raw, rows, up, gaps)) if rows is not None else None
-    out["refused_before_start"] = read("uac-new.err", lambda raw: raw.count("received 'SIP/2.0 503 Not Ready"))
+    out["refused_before_start"] = read("uac-new.err", lambda raw: refused(raw, gaps))
     if out["pod_before"] != out["pod_after"]:
         gaps.append("the Pod or its node is another after the kill")
     return out | {"gaps": gaps, "errors": errors}
