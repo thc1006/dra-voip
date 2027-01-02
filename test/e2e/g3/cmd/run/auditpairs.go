@@ -57,7 +57,7 @@ func auditPairs(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
-	if err := oneBuild(c, "", evidence); err != nil {
+	if err := checkRuns(c, "", evidence); err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1
 	}
