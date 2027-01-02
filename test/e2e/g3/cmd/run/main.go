@@ -28,6 +28,7 @@ limitations under the License.
 //	run audit-series [-series=S] CASE EVIDENCE1 EVIDENCE2 EVIDENCE3
 //	run audit-check -commit=SHA [-series=S -attempt=N] CASE|core EVIDENCE
 //	run audit-pairs B01|B02 EVIDENCE...
+//	run plan-pairs [-series=S -seed=SEED] B01|B02
 //
 // A formal attempt runs on the lab only, and all the case's variants.
 // -dry-run with a seed prints the variants in the order the attempt would
@@ -43,7 +44,8 @@ limitations under the License.
 // unless all of them are PASS. audit-check does so for one check of all
 // variants, or with core for one of each core case. audit-pairs reads the
 // attempts of B01 or B02 and prints their seeds, run IDs, hashes and
-// verdicts as tables.
+// verdicts as tables. plan-pairs runs nothing: it prints twelve attempts to
+// run, whose seeds draw every order of the variants equally often.
 package main
 
 import (
@@ -348,6 +350,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 && args[0] == "audit-pairs" {
 		return auditPairs(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "plan-pairs" {
+		return planPairs(args[1:], stdout, stderr)
 	}
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
