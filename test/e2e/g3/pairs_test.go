@@ -67,9 +67,9 @@ func TestReadPairs(t *testing.T) {
 	got[0].Left = nil
 	want := Pairs{Arm: "baseline", Pairs: 2, First: map[string]int{"dra": 1, "baseline": 1}, GaveUp: map[string]int{"baseline": 1}, Failed: map[string]int{"baseline": 1},
 		Steps: []Step{
-			{Name: "ready", DRA: &Spread{2, 4000, 3000, 5000}, Arm: &Spread{1, 2000, 2000, 2000}, Diff: &Spread{1, -1000, -1000, -1000}, DiffDRAFirst: &Spread{1, -1000, -1000, -1000}},
-			{Name: "gap", DRA: &Spread{2, 54.6875, 46.875, 62.5}, Arm: &Spread{2, 265.625, 31.25, 500}, Diff: &Spread{2, 210.9375, -15.625, 437.5},
-				DiffDRAFirst: &Spread{1, -15.625, -15.625, -15.625}, DiffArmFirst: &Spread{1, 437.5, 437.5, 437.5}, DropOne: &[2]float64{-15.625, 437.5}},
+			{Name: "ready", DRA: spread([]float64{3000, 5000}), Arm: spread([]float64{2000}), Diff: spread([]float64{-1000}), DiffDRAFirst: spread([]float64{-1000})},
+			{Name: "gap", DRA: spread([]float64{46.875, 62.5}), Arm: spread([]float64{31.25, 500}), Diff: spread([]float64{-15.625, 437.5}),
+				DiffDRAFirst: spread([]float64{-15.625}), DiffArmFirst: spread([]float64{437.5}), DropOne: &[2]float64{-15.625, 437.5}},
 		}}
 	if !reflect.DeepEqual(got[0], want) {
 		t.Errorf("ReadPairs = %+v, want %+v", got[0], want)
@@ -85,6 +85,23 @@ func TestReadPairs(t *testing.T) {
 	writeFile(t, filepath.Join(root, "1", "plan.json"), `{"variants": ["baseline"]}`)
 	if got, err := ReadPairs(dirs[:1], false); err == nil {
 		t.Errorf("ReadPairs of an attempt without dra = %+v, want an error", got)
+	}
+}
+
+func TestSpread(t *testing.T) {
+	for _, tc := range []struct {
+		v    []float64
+		want *Spread
+	}{
+		{nil, nil},
+		{[]float64{7}, &Spread{N: 1, Median: 7, Q1: 7, Q3: 7, Min: 7, Max: 7}},
+		{[]float64{16, 0, 8, 4}, &Spread{N: 4, Median: 6, Q1: 3, Q3: 10, Min: 0, Max: 16}},
+		{[]float64{9, 1, 5, 2, 7}, &Spread{N: 5, Median: 5, Q1: 2, Q3: 7, Min: 1, Max: 9}},
+		{[]float64{8, 0, 1, 2, 4, 16}, &Spread{N: 6, Median: 3, Q1: 1.25, Q3: 7, Min: 0, Max: 16}},
+	} {
+		if got := spread(tc.v); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("spread(%v) = %+v, want %+v", tc.v, got, tc.want)
+		}
 	}
 }
 
@@ -157,7 +174,7 @@ func TestReadPairsOfThree(t *testing.T) {
 	want := []Pairs{
 		{Arm: "kubevoip-replicas", Pairs: 1, First: map[string]int{"kubevoip-replicas": 1}, GaveUp: none, Failed: none},
 		{Arm: "kubevoip-widen", Pairs: 1, First: map[string]int{"kubevoip-widen": 1}, GaveUp: none, Failed: none,
-			Steps: []Step{{Name: "ready", Arm: &Spread{1, 2000, 2000, 2000}}}},
+			Steps: []Step{{Name: "ready", Arm: spread([]float64{2000})}}},
 	}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("ReadPairs = %+v, %v, want %+v", got, err, want)
