@@ -47,6 +47,7 @@ func TestNodePortRange(t *testing.T) {
 		{[]string{"--service-node-port-range=31000-31999"}, "{31000 31999}"},
 		{[]string{"--service-node-port-range=31000+100"}, "{31000 31100}"},
 		{[]string{"--service-node-port-range 20000-22000"}, "{20000 22000}"},
+		{[]string{"--service_node_port_range=20000-22000"}, "{20000 22000}"},
 		{[]string{"--service-node-port-range=31000-31999 --service-node-port-range=20000-22000"}, "{20000 22000}"},
 		{[]string{"--service-node-port-range=65535+1"}, `bad port range "65535+1"`},
 		{[]string{"--service-node-port-range=31999-31000"}, `bad port range "31999-31000"`},
