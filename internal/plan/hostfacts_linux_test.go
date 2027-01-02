@@ -283,6 +283,8 @@ func TestPodSecurityDefault(t *testing.T) {
 	}{
 		{"inline", "kube-apiserver\x00--admission-control-config-file=/etc/ac.yaml\x00", map[string]string{"etc/ac.yaml": inline}, "baseline", false},
 		{"two arguments", "/usr/local/bin/kube-apiserver\x00--admission-control-config-file\x00/etc/ac.yaml\x00", map[string]string{"etc/ac.yaml": inline}, "baseline", false},
+		{"configuration twice", "kube-apiserver\x00--admission-control-config-file=/etc/old.yaml\x00--admission-control-config-file=/etc/ac.yaml\x00",
+			map[string]string{"etc/old.yaml": head, "etc/ac.yaml": inline}, "baseline", false},
 		{"own file", "kube-apiserver\x00--admission-control-config-file=/etc/ac.yaml\x00",
 			map[string]string{"etc/ac.yaml": head + "- name: PodSecurity\n  path: ps.yaml\n", "etc/ps.yaml": "defaults: {enforce: restricted}\n"}, "restricted", false},
 		{"no default", "kube-apiserver\x00--admission-control-config-file=/etc/ac.yaml\x00",
