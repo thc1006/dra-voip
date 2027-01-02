@@ -922,7 +922,8 @@ rm ~/dra-voip-remote/QUIET
 | D13 | room for worker-c: 6.25 GiB more memory and 4 more vCPUs |
 
 The runner also takes cases that are not core. Of those, M06, M08, M09, M09-MVP, M19, NG14, NG15
-and X04 need `sch_netem` for a formal attempt too.
+and X04 need `sch_netem` for a formal attempt too. M19 and NG15 need a stage that
+`hack/lab/g2stage.sh -rollback` made.
 
 D08's variants `node-upgraded` and `node-rolled-back` start from an older dra-voip-node, which the
 stage has to hold too. Make this second stage in the same clone, at the same commit as
