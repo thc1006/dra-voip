@@ -153,7 +153,19 @@ func TestSessionRefresh(t *testing.T) {
 		{"no timers", func(us []capture.UDP) []capture.UDP {
 			edit(us[:4], "Supported: timer\r\nSession-Expires: 90;refresher=uac\r\n", "")
 			return us
-		}, capture.Stats{}, "void", "no session interval"},
+		}, capture.Stats{}, "void", "session interval of 0s"},
+		{"an interval longer than the call, no UPDATE", func(us []capture.UDP) []capture.UDP {
+			edit(us[:4], "Expires: 90", "Expires: 1800")
+			return slices.Delete(us, 4, 60)
+		}, capture.Stats{}, "void", "session interval of 30m0s"},
+		{"a shorter interval from the first UPDATE on", func(us []capture.UDP) []capture.UDP {
+			edit(us[4:60], "Expires: 90", "Expires: 30")
+			return us
+		}, capture.Stats{}, "void", "session interval of 30s"},
+		{"no interval from the last UPDATE on", func(us []capture.UDP) []capture.UDP {
+			edit(us[56:60], "Session-Expires: 90;refresher=uac\r\n", "")
+			return us
+		}, capture.Stats{}, "void", "session interval of 0s"},
 		{"no 2xx to the INVITE", func(us []capture.UDP) []capture.UDP { return us[:2] }, capture.Stats{}, "fail", "no final response"},
 		{"no SIP", func([]capture.UDP) []capture.UDP { return nil }, capture.Stats{}, "void", "no INVITE"},
 	} {
@@ -217,7 +229,7 @@ func TestCallRefresh(t *testing.T) {
 		name, dir, in string
 		frames        int
 	}{
-		{"M01's call", call, "no session interval", st.Frames},
+		{"M01's call", call, "session interval of 0s", st.Frames},
 		{"M01's call with a frame lost", call, "frames", st.Frames + 1},
 		{"no capture", t.TempDir(), "bridge.pcap", 0},
 	} {
