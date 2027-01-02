@@ -102,7 +102,7 @@ func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []r
 		path = append(path, srtpJudgment(dir, r, files))
 	}
 	if r.CaseID == "NG15" {
-		path = append(path, unansweredJudgment(dir, r))
+		path = append(path, noHandshakeJudgment(dir, r))
 	}
 	r.Judgments = append(r.Judgments, path...)
 	runjson.SetWindows(&r)
