@@ -451,12 +451,8 @@ func TestX04Ident(t *testing.T) {
 	p := strconv.Itoa(relay.Process.Pid)
 	var child, sock string
 	found := func() bool {
-		var kids []string
-		files, _ := filepath.Glob("/proc/" + p + "/task/*/children")
-		for _, f := range files {
-			b, _ := os.ReadFile(f)
-			kids = append(kids, strings.Fields(string(b))...)
-		}
+		b, _ := exec.Command("pgrep", "-P", p).Output()
+		kids := strings.Fields(string(b))
 		fds, _ := filepath.Glob("/proc/" + p + "/fd/*")
 		for _, fd := range fds {
 			if l, _ := os.Readlink(fd); strings.HasPrefix(l, "socket:[") {
@@ -480,7 +476,12 @@ func TestX04Ident(t *testing.T) {
 			t.Fatalf("relay %s: rtpengine %q, socket %q after 5 s; want both and one more child", p, child, sock)
 		}
 	}
-	lead, _ := os.ReadFile("/proc/" + p + "/task/" + p + "/children")
+	// A kernel without CONFIG_PROC_CHILDREN has no such file.
+	lead, err := os.ReadFile("/proc/" + p + "/task/" + p + "/children")
+	noChildren := os.IsNotExist(err)
+	if err != nil && !noChildren {
+		t.Fatal(err)
+	}
 	if slices.Contains(strings.Fields(string(lead)), child) {
 		t.Fatalf("relay %s: rtpengine %s is a child of the main thread; want another thread", p, child)
 	}
@@ -489,13 +490,22 @@ func TestX04Ident(t *testing.T) {
 		_, after, _ := bytes.Cut(b, []byte(") "))
 		return strings.Fields(string(after))[19]
 	}
+	stub := ""
 	ident := func(id string) (string, error) {
-		cmd := exec.Command("bash", "-c", `. hack/lab/relayident.sh
+		cmd := exec.Command("bash", "-c", stub+`. hack/lab/relayident.sh
 crictl() { case $6 in gone) echo 999999999 ;; exited) echo 0 ;; fail) return 1 ;; *) echo "$0" ;; esac; }
 relay_ident "$1"`, p, id)
 		cmd.Dir = "../../../.."
 		b, err := cmd.Output()
 		return string(b), err
+	}
+	if noChildren {
+		if got, err := ident("c1"); err == nil {
+			t.Errorf("relay_ident on a kernel without children files: %q, want an error", got)
+		}
+		// pgrep gives what the files of all threads would hold.
+		stub = `cat() { [[ $* == "/proc/$0/task/*/children" ]] && pgrep -P "$0"; }
+`
 	}
 	want := fmt.Sprintf("relay %s %s\nrtpengine %s %s\ngate %s\n", p, ticks(p), child, ticks(child), sock)
 	for _, tc := range []struct{ id, want string }{{"c1", want}, {"gone", "relay exited\n"}, {"exited", "relay exited\n"}} {
