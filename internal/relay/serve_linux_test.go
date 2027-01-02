@@ -507,6 +507,35 @@ func TestSIGTERMAfterUnavailableConfirmStart(t *testing.T) {
 	}
 }
 
+// A ConfirmStart whose reply was lost may have been committed, so it is
+// sent again after SIGTERM, and its OK starts RTPengine for the drain.
+func TestSIGTERMAfterLostConfirmStart(t *testing.T) {
+	c, l, conn, r := authorized(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	starts, done := serveGrace(t, ctx, c, demoEndpoint(t), udp(t), newJournal(t, filepath.Join(t.TempDir(), "journal"), 1<<20), time.Minute, io.Discard)
+	if line, err := r.ReadString('\n'); line != confirmLine {
+		t.Fatalf("request %q, %v", line, err)
+	}
+	cancel()
+	_ = conn.Close()
+	if err := l.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	conn, r = accept(t, l)
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{confirmLine, drainingLine, drainedLine} {
+		if line := answer(t, conn, r, authority.OK); line != want {
+			t.Fatalf("request %q, want %q", line, want)
+		}
+	}
+	if err := receive(t, done); err != nil || len(started(t, starts)) != 1 {
+		t.Errorf("Serve: %v, RTPengine started %d times; want nil and 1", err, len(started(t, starts)))
+	}
+}
+
 func TestChildCheckFails(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
