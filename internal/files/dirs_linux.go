@@ -96,13 +96,18 @@ func RemoveConfigDir(claims, uid string) error {
 // ValidUID refuses.
 const asidePrefix = ".removed-"
 
+// AsideJournalDir is where SetAsideJournalDir puts uid's journal directory.
+func AsideJournalDir(journal, uid string) string {
+	return filepath.Join(journal, asidePrefix+uid)
+}
+
 // SetAsideJournalDir renames uid's journal directory in journal for
 // RemoveJournalDirs.
 func SetAsideJournalDir(journal, uid string) error {
 	if err := ValidUID(uid); err != nil {
 		return err
 	}
-	return os.Rename(filepath.Join(journal, uid), filepath.Join(journal, asidePrefix+uid))
+	return os.Rename(filepath.Join(journal, uid), AsideJournalDir(journal, uid))
 }
 
 // JournalsSetAside returns the UIDs of the claims whose journal directories
@@ -124,7 +129,7 @@ func JournalsSetAside(journal string) ([]string, error) {
 func RemoveJournalDirs(journal string, uids []string) error {
 	var errs []error
 	for _, uid := range uids {
-		dir := filepath.Join(journal, asidePrefix+uid)
+		dir := AsideJournalDir(journal, uid)
 		err := lchown(dir, os.Geteuid(), os.Getegid())
 		if err == nil {
 			err = os.RemoveAll(dir)

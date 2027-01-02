@@ -345,8 +345,8 @@ func TestBlockQuarantineLost(t *testing.T) {
 }
 
 // A BlockQuarantine names the calls that the relay's journal leaves open,
-// at most 256 of them, also when it is created again. An object with other
-// open calls holds no other spec.
+// at most 256 of them, also when it is created again and when the journal was
+// set aside. An object with other open calls holds no other spec.
 func TestBlockQuarantineOpenCalls(t *testing.T) {
 	logged := captureLog(t)
 	for _, c := range []struct{ calls, want int }{{0, 0}, {3, 3}, {257, 256}} {
@@ -398,6 +398,11 @@ func TestBlockQuarantineOpenCalls(t *testing.T) {
 			t.Error(err)
 		}
 		check("created again", want)
+		delete(tn.bqs.objs, name)
+		if err := errors.Join(files.SetAsideJournalDir(tn.Journal, testUID), tn.SyncBlockQuarantines(t.Context())); err != nil {
+			t.Error(err)
+		}
+		check("journal set aside", want)
 	}
 }
 
