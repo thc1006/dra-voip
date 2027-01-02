@@ -352,6 +352,34 @@ func TestOfferAfterRecordChange(t *testing.T) {
 	}
 }
 
+// FinishCooling, with a confirmed addition to commit, freezes a record that
+// got a conflict after the round's check. The next round, with the conflict
+// acknowledged, ends the freeze.
+func TestFinishCoolingOnConflictFreezes(t *testing.T) {
+	tn := newServedNode(t)
+	eo := tn.record()
+	grow(t, eo, 20256, 1)
+	tn.restore(eo)
+	tn.api.lostCAS = 1
+	if err := tn.AddBlocks(t.Context()); !errors.Is(err, reconcile.ErrUnknown) {
+		t.Fatalf("AddBlocks: %v, want an unknown CAS outcome", err)
+	}
+	tn.confirmOpen(t)
+	if err := tn.reconcileRound(t.Context()); err != nil || tn.frozen.Load() {
+		t.Fatalf("round: %v, frozen %t; want it not frozen", err, tn.frozen.Load())
+	}
+	tn.unackedConflict()
+	if err := tn.FinishCooling(t.Context()); !errors.Is(err, reconcile.ErrTable) || !tn.frozen.Load() {
+		t.Errorf("FinishCooling: %v, frozen %t; want %v and frozen", err, tn.frozen.Load(), reconcile.ErrTable)
+	}
+	eo = tn.record()
+	eo.Spec.ConflictAck = 1
+	tn.restore(eo)
+	if err := tn.reconcileRound(t.Context()); err != nil || tn.frozen.Load() {
+		t.Errorf("next round: %v, frozen %t; want it not frozen", err, tn.frozen.Load())
+	}
+}
+
 // A start after a transfer to this machine commits no grant that took effect
 // before it. The next one starts the new record, with the block Quarantined.
 func TestStartAfterTransferDropsGrant(t *testing.T) {
