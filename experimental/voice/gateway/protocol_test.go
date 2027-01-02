@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 
@@ -35,7 +36,7 @@ func message(method, to, body string, seq int) []byte {
 		{"call-id", "case1"}, {"cseq", fmt.Sprintf("%d %s", seq, method)}}}.Bytes()
 }
 
-var plain = Endpoint{Extension: "9910", Relay: netip.MustParseAddr("127.0.0.1"), Low: 4000, High: 4001}
+var plain = Endpoint{Extension: "9910", Relays: []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("127.0.0.3")}, Low: 4000, High: 4001}
 
 func TestParseRequest(t *testing.T) {
 	good := string(message("BYE", callee+";tag=e", "", 2))
@@ -81,6 +82,7 @@ func TestOffer(t *testing.T) {
 		{"highest port", "audio 4000", "audio 4001", true},
 		{"port above", "audio 4000", "audio 4002", false},
 		{"port below", "audio 4000", "audio 3999", false},
+		{"second relay", "c=IN IP4 127.0.0.1", "c=IN IP4 127.0.0.3", true},
 		{"other address", "c=IN IP4 127.0.0.1", "c=IN IP4 127.0.0.2", false},
 		{"address of the stream", "a=rtpmap", "c=IN IP4 127.0.0.2\r\na=rtpmap", false},
 		{"on hold", "a=rtpmap", "a=inactive\r\na=rtpmap", false},
@@ -110,7 +112,7 @@ func TestOffer(t *testing.T) {
 
 // FuzzRequest checks that a reply to any request taken is a well-formed
 // message with the headers of the request and no other, and that audio goes
-// to the relay only.
+// to a relay only.
 func FuzzRequest(f *testing.F) {
 	invite := message("INVITE", callee, sipua.SDP("127.0.0.1"), 1)
 	f.Add(invite)
@@ -138,7 +140,7 @@ func FuzzRequest(f *testing.F) {
 		if r.method != "INVITE" {
 			return
 		}
-		if to, err := plain.offer(r); err == nil && (to.Addr() != plain.Relay || to.Port() < plain.Low || to.Port() > plain.High) {
+		if to, err := plain.offer(r); err == nil && (!slices.Contains(plain.Relays, to.Addr()) || to.Port() < plain.Low || to.Port() > plain.High) {
 			t.Errorf("offer of %q wants the audio at %s", in, to)
 		}
 	})
