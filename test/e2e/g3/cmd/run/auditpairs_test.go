@@ -87,6 +87,12 @@ func TestAuditPairs(t *testing.T) {
 	void := formalB01(t, 1, "c0ffee", 3, "", "void")
 	rerun := formalB01(t, 1, "c0ffee", 3, b01Asked, "holds")
 	second := formalB01(t, 2, "c0ffee", 6, b01Asked, "holds")
+	// One without the line of end-check.txt, and one without a format too.
+	check := string(sumLine("end-check.txt", []byte("ok a\n")))
+	cut, old := formalB01(t, 2, "c0ffee", 6, b01Asked, "holds"), formalB01(t, 2, "c0ffee", 6, b01Asked, "holds")
+	rewrite(t, filepath.Join(cut, "B01"), check, "", "SHA256SUMS")
+	rewrite(t, filepath.Join(old, "B01"), "\"format\": 1,\n  ", "", "series-1-attempt-2.json", "SHA256SUMS")
+	rewrite(t, filepath.Join(old, "B01"), check, "", "SHA256SUMS")
 	hash := regexp.MustCompile("`[^`]*`")
 	rows := func(attempts, runs string) string {
 		return "| Attempt | Seed | First variant | Summary SHA-256 | Verdict |\n|---|---|---|---|---|\n" + attempts +
@@ -112,6 +118,9 @@ func TestAuditPairs(t *testing.T) {
 		{"another commit", []string{rerun, formalB01(t, 2, "decade", 6, b01Asked, "holds")}, 1, "", "is of commit"},
 		{"a first attempt of another commit", []string{formalB01(t, 1, "decade", 3, "", "void"), rerun}, 1, "", "is of commit"},
 		{"times that the watches do not give", []string{formalB01(t, 1, "c0ffee", 3, "2026-12-22T01:00:00Z", "holds")}, 1, "", "expansion.json is not"},
+		{"no end-check.txt in SHA256SUMS", []string{cut}, 1, "", "SHA256SUMS in"},
+		{"nor a format", []string{old}, 0, rows("| 1.2 | 6 | baseline | `` | PASS |\n",
+			"| 1.2 | baseline | `` | `` | PASS |\n| 1.2 | dra | `` | `` | PASS |\n"), "no line of end-check.txt"},
 		{"no evidence", []string{t.TempDir()}, 1, "", "plan.json"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

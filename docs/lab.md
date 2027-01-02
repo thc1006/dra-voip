@@ -1002,6 +1002,10 @@ them are PASS. It prints no verdict if one of these files is missing, or if:
   exited with 0;
 - `end-revert.txt` is not empty, or `end-check.txt` has a check that failed.
 
+A summary of the runner has `"format": 1`. If a summary has no `format`, its `SHA256SUMS` may lack the
+line of `end-check.txt`. The command then says so on stderr, since it does not notice if
+`end-check.txt` was cut or if `labctl` did not exit with 0.
+
 It does not read the captures and logs again. `test/e2e/g3/cmd/judge` does. That command replaces
 `verdict.json` when it is given `-overwrite`, so give it a copy of the evidence.
 

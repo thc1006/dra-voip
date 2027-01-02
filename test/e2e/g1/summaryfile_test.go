@@ -84,8 +84,8 @@ func TestWriteSummary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.Verdict != "PASS" {
-		t.Errorf("verdict = %s %q, want PASS", s.Verdict, s.Reasons)
+	if s.Verdict != "PASS" || s.Format != 1 {
+		t.Errorf("format %d and verdict %s %q, want 1 and PASS", s.Format, s.Verdict, s.Reasons)
 	}
 	b, err := os.ReadFile(filepath.Join(root, "series-1-attempt-2.json"))
 	if err != nil {
