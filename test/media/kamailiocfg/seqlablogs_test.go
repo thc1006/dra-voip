@@ -27,7 +27,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
+
+// stamp is the time as the container runtime writes it in its logs.
+func stamp() string { return time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z") }
 
 // seqSlot is a run of the plan, which test/e2e/g3/x03study writes.
 type seqSlot struct {

@@ -19,6 +19,7 @@ limitations under the License.
 package kamailiocfg_test
 
 import (
+	"fmt"
 	"math/rand/v2"
 	"path/filepath"
 	"strings"
@@ -32,10 +33,13 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
+// seqSet is the set of a sequence, which the comments call set 7.
+var seqSet int32 = 7
+
 // openWith reports whether Kamailio admits calls and set 7's key in cand
 // is key. Either may be missing, as after a restart.
 func (k *g2) openWith(key string) bool {
-	got, kerr := k.call("htable.get", "cand", "s:7")
+	got, kerr := k.call("htable.get", "cand", fmt.Sprintf("s:%d", seqSet))
 	ready, rerr := k.call("pv.shvGet", "auth_ready")
 	kv, rv := rpcStructs(got), rpcStructs(ready)
 	return kerr == nil && rerr == nil && len(kv) == 1 && kv[0]["value"] == key && len(rv) == 1 && rv[0]["value"] == "1"
