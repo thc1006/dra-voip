@@ -967,6 +967,7 @@ func TestG2ReinviteOfferSize(t *testing.T) {
 		{"dtls", strict(dtlsCfg), 663},
 		{"rollback", strict(rollbackCfg), 671},
 		{"srtp rollback", strict(append([]byte("#!define WITH_ROLLBACK\n"), srtpCfg...)), 623},
+		{"dtls rollback", strict(append([]byte("#!define WITH_ROLLBACK\n"), dtlsCfg...)), 663},
 	} {
 		t.Run(v.name, func(t *testing.T) {
 			b := newNGBackend(t, false)

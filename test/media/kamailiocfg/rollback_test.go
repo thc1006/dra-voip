@@ -107,6 +107,31 @@ func TestG2Rollback(t *testing.T) {
 	}
 }
 
+// With WITH_DTLS too, a re-INVITE's offer asks for no checkpoint, and a
+// rejection gets the restore.
+func TestG2RollbackNotDTLS(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startCfg(t, append([]byte("#!define WITH_ROLLBACK\n"), dtlsCfg...), uaList, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", strings.NewReplacer("o=- 1 1", "o=- 2 1", "actpass", "active").Replace(dtls))
+	c := k.dial("rollback-dtls", dtls, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	u.re.Store(488)
+	if _, m := c.send("INVITE", strings.Replace(dtls, "sendrecv", "sendonly", 1)); m.Status != 488 {
+		t.Errorf("re-INVITE: final response %d, want the callee's 488", m.Status)
+	}
+	id := fmt.Sprintf("%x-2-c-", md5.Sum([]byte(c.id)))
+	for _, step := range []string{"ro", "v1-xo", "v1-xa"} {
+		if req := recv(t, b.got, step); ngField(req, "dra-request-id") != id+step || bytes.Contains(req, []byte("track-state")) {
+			t.Errorf("the relay got\n%s\nwant request %s without track-state", req, id+step)
+		}
+	}
+	if log := k.settledLog("G2-RESTORE", "G4-ROLLBACK"); log != "" || len(b.got) != 0 {
+		t.Errorf("the relay got %d more requests, and Kamailio logged:\n%s", len(b.got), log)
+	}
+}
+
 // A rejection that finds the relay disabled, as the executor leaves one that
 // ended, sends no rollback: Kamailio logs that it has no relay to ask, and
 // the outcome as unknown.

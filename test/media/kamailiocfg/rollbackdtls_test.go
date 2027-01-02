@@ -90,10 +90,9 @@ func TestG2RollbackDTLS(t *testing.T) {
 			hold := time.Now()
 			call["ua-b"].reject.Store(true)
 			rejected := reinvite("H", "488")
-			if define != "" {
-				if n := k.value("rbk1", 1); n != "1" {
-					t.Errorf("rollbacks of set 1: %s, want 1", n)
-				}
+			// The offers are the setup's, the re-INVITE's and the restore's.
+			if b, o, a := r.commands(t, "rollback"), r.commands(t, "offer"), r.commands(t, "answer"); b != 0 || o != 3 || a != 2 {
+				t.Errorf("RTPengine got %d rollbacks, %d offers and %d answers, want 0, 3 and 2", b, o, a)
 			}
 			// RTPengine sends its ClientHello again 1, 3, 7 and 15 s after the first.
 			flowing(1000, "after the 488")
