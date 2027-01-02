@@ -577,7 +577,8 @@ path with worker-c in worker-a's place.
 lab-media address .13, its own MACs, taps `lg-worker-c` and `lm-worker-c` and its own
 libvirt UUID, which the guest reads as its product_uuid, and waits for its first boot. Its
 VM record goes to `dra-voip-evidence/lab-build/<build>/worker-c.json`. A run that cuts
-its lab-media before the join names the tap `lm-worker-c`. `join-worker-c` joins it with
+its lab-media before the join names the tap `lm-worker-c`. The three worker-c commands print nothing
+when they succeed. `join-worker-c` joins it with
 kubeadm as the given node and waits until that Node is Ready. kubeadm refuses the join while
 the old worker's Node is Ready. D13 cuts the old worker off first; by hand, the `virsh` and
 `kubectl` lines stop it and delete its Node, and on the development host
@@ -602,8 +603,8 @@ the UDP sent from it to 10.77.0.21. A run of N01 or N02 through `hack/lab/g2path
 removes its NAT by itself, N02's one that rewrites the port, and starts ua-a in the
 namespace. `ua-nat-down` removes the
 namespace, its veth and the nft table. It leaves IP forwarding on and conntrack's UDP timeouts
-set in ua-1; `revert` undoes them. A runner that holds the lab lock passes it to either
-command with `-lock-fd`.
+set in ua-1; `revert` undoes them. Both commands print nothing when they
+succeed. A runner that holds the lab lock passes it to either command with `-lock-fd`.
 
 ## G0b runs
 
