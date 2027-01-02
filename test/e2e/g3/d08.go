@@ -372,7 +372,7 @@ var d08Files = map[string]g1.Files{
 	"d08-node-upgraded":    {Needs: []string{"variant"}, Reads: []string{"helm-rc.txt", "node-image", "node-before.json", "node-step-1.json", "node-step-2.json", "node-after.json"}},
 	"d08-blocks-unchanged": {Reads: []string{"relayepochs-before.json", "relayepochs-after.json", "resourceslices-before.json",
 		"resourceslices-after.json", "blockquarantines-before.json", "blockquarantines-after.json"}},
-	"d08-relay-answered": {Needs: []string{"marks.tsv", "identity-before.txt"}, Reads: []string{"relay-protocol", "node-after.log"}},
+	"d08-relay-answered": {Needs: []string{"marks.tsv", "identity-before.txt"}, Reads: []string{"relay-protocol", "node-after.log", "relayepochs-before.json", endLog}},
 }
 
 // D08 judges the run of hack/demo/handover.sh in dir.
@@ -463,7 +463,7 @@ func (r Replacement) judge(dir string, unread g1.Unread) []g1.Observation {
 	// Only the first of these depends on when the replacement came.
 	obs := []g1.Observation{D08Precondition(r), MediaUnaffected(r), NodeReady(r), StateRetained(r), BlockKept(r)}
 	if r.Act != nil {
-		obs = append(obs, r.Act.observations(r.Before, r.Marks)...)
+		obs = append(obs, r.Act.observations(r.Relay, r.Before, r.Marks)...)
 	}
 	return unread.Judge(d08Files, obs...)
 }

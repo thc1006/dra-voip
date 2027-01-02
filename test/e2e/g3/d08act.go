@@ -31,6 +31,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 )
 
@@ -38,10 +39,15 @@ import (
 // dra-voip-node that is Ready again.
 const connectWait = 60 * time.Second
 
+// endLog is the log of relay-a's dra-voip-node that the runner takes once the
+// driver has ended.
+const endLog = "record/dra-voip-node-worker-a.log"
+
 // NodeAct is what D08's driver did to dra-voip-node on relay-a's node at
 // the mark node-delete, by Variant, and what it saw: dra-voip-node's Pods
 // there and the InvocationID of the systemd unit it restarted, before and
-// after, the blocks of the cluster, and the log of dra-voip-node after.
+// after, the blocks of the cluster, and the logs of dra-voip-node after it
+// and at the run's end.
 // Image is the one the upgrade asks for and HelmRC the exit code of helm, or
 // of the rollout after it.
 // node-rolled-back upgrades, rolls back and upgrades again: HelmRC has the
@@ -54,7 +60,7 @@ type NodeAct struct {
 	Image, HelmRC   string
 	Steps           [2][]corev1.Pod
 	Blocks          [2]Cluster
-	Events          []events.Event
+	Events, End     []events.Event
 	RelayProtocol   string
 	ConnectDeadline bool // the driver waited connectWait for relay-a
 }
@@ -165,8 +171,8 @@ func BlocksUnchanged(a NodeAct) g1.Observation {
 
 // RelayAnswered judges d08-relay-answered: after the act the relay of
 // epoch, one of protocol 2, connected to dra-voip-node, which found its
-// record and answered.
-func RelayAnswered(a NodeAct, epoch string, act time.Time) g1.Observation {
+// record and, for relay-a, whose Relay is "", took its drain report.
+func RelayAnswered(a NodeAct, relay, epoch string, act time.Time) g1.Observation {
 	const kind = "d08-relay-answered"
 	if epoch == "" || act.IsZero() {
 		return g1.NewObservation(kind, nil, []string{"the relay's epoch or the time of the act is not known"})
@@ -174,7 +180,11 @@ func RelayAnswered(a NodeAct, epoch string, act time.Time) g1.Observation {
 	for _, e := range a.Events {
 		var d struct{ Epoch string }
 		if e.Kind == "relay-connected" && json.Unmarshal(e.Data, &d) == nil && d.Epoch == epoch && e.Realtime >= act.UnixNano() {
-			return g1.NewObservation(kind, nil, nil)
+			if relay != "" { // relay-c runs on
+				return g1.NewObservation(kind, nil, nil)
+			}
+			fails, voids := a.reported(epoch, act)
+			return g1.NewObservation(kind, fails, voids)
 		}
 	}
 	why := []string{fmt.Sprintf("dra-voip-node's log has no connection of the relay's epoch %s after the act", epoch)}
@@ -184,16 +194,38 @@ func RelayAnswered(a NodeAct, epoch string, act time.Time) g1.Observation {
 	return g1.NewObservation(kind, why, nil)
 }
 
-// observations are the act's own, for relay-a's identity lines before it
+// reported says why dra-voip-node did not take the drain report of epoch
+// after act, or why this is not known. When it takes the report, the epoch's
+// block goes from Serving to Draining.
+func (a NodeAct) reported(epoch string, act time.Time) (fails, voids []string) {
+	i := slices.IndexFunc(a.Blocks[0].Epochs, func(e v1alpha1.RelayEpoch) bool { return e.Spec.Epoch == epoch })
+	if i < 0 {
+		return nil, []string{fmt.Sprintf("the RelayEpochs before the act have no epoch %s", epoch)}
+	}
+	block := a.Blocks[0].Epochs[i].Spec.Block
+	for _, e := range a.End {
+		var d struct{ Block, From, To string }
+		if e.Kind != "block-state" || json.Unmarshal(e.Data, &d) != nil || d.Block != block || d.From != "Serving" || e.Realtime < act.UnixNano() {
+			continue
+		}
+		if d.To != "Draining" {
+			fails = append(fails, fmt.Sprintf("block %s went from Serving to %s, so no drain report of its relay was taken", block, d.To))
+		}
+		return fails, nil
+	}
+	return nil, []string{fmt.Sprintf("%s does not show block %s leave Serving after the act", endLog, block)}
+}
+
+// observations are the act's own, for the identity lines of relay before it
 // and the script's marks.
-func (a NodeAct) observations(before []string, at map[string]time.Time) []g1.Observation {
+func (a NodeAct) observations(relay string, before []string, at map[string]time.Time) []g1.Observation {
 	obs := []g1.Observation{BlocksUnchanged(a)}
 	if a.upgrades() {
 		obs = append(obs, NodeUpgraded(a))
 	}
 	// Under protocol 1 dra-voip-node records no connection.
 	if a.replaces() && a.RelayProtocol != "1" {
-		obs = append(obs, RelayAnswered(a, epochOf(before), at["node-delete"]))
+		obs = append(obs, RelayAnswered(a, relay, epochOf(before), at["node-delete"]))
 	}
 	return obs
 }
@@ -263,6 +295,10 @@ func readAct(dir string, at map[string]time.Time, unread g1.Unread) *NodeAct {
 	var rerr error
 	a.Events, rerr = g1.ReadEvents(bytes.NewReader(log))
 	unread.Note("node-after.log", errors.Join(err, rerr))
+	var lacks string
+	if a.End, lacks = wholeEvents(filepath.Join(dir, endLog)); lacks != "" {
+		unread.Note(endLog, errors.New(lacks))
+	}
 	ready, ok := at["node-ready"]
 	a.ConnectDeadline = ok && at["connect-wait"].Sub(ready) >= connectWait
 	return a
