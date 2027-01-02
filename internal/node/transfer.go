@@ -45,13 +45,16 @@ func (n *Node) transfer(ctx context.Context, eo *v1alpha1.EndpointOwnership) err
 	given, _ := allBlocks(eo) // toIsolate had no error
 	inc := eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation
 	err = n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		if err := n.addOwnersRetired(tx, eo); err != nil {
+			return err
+		}
 		g, ok, err := tx.gen()
 		switch {
 		case err != nil:
 			return err
 		case ok && g.Incarnation == uint64(inc):
-			// An earlier start made it; its failed initializations took
-			// generations that were never written.
+			// An earlier round or start made it; its failed initializations
+			// took generations that were never written.
 			return tx.dropUnsynced()
 		case ok:
 			if err := tx.tx.ArchiveRecord(n.Record); err != nil {
@@ -67,14 +70,6 @@ func (n *Node) transfer(ctx context.Context, eo *v1alpha1.EndpointOwnership) err
 		for _, b := range blocks {
 			if !slices.Contains(given, b) {
 				if err := tx.tx.AddBlock(n.Record, n.fromStatus(eo, b)); err != nil {
-					return err
-				}
-			}
-		}
-		for _, o := range eo.Spec.Owners {
-			for _, uid := range o.RetiredClaimUIDs {
-				e := state.ClaimEntry{Record: n.Record, Time: time.Now().UnixNano(), Source: state.SourceOwners}
-				if _, err := tx.tx.AddClaim(state.Retired, uid, e); err != nil {
 					return err
 				}
 			}
@@ -102,6 +97,20 @@ func (n *Node) transfer(ctx context.Context, eo *v1alpha1.EndpointOwnership) err
 		return err
 	}
 	return n.commitInit(ctx, in.TxnID)
+}
+
+// addOwnersRetired stores each owner's retired Claim UIDs, for Prepare to
+// refuse.
+func (n *Node) addOwnersRetired(tx *ledgerTx, eo *v1alpha1.EndpointOwnership) error {
+	for _, o := range eo.Spec.Owners {
+		for _, uid := range o.RetiredClaimUIDs {
+			e := state.ClaimEntry{Record: n.Record, Time: time.Now().UnixNano(), Source: state.SourceOwners}
+			if _, err := tx.tx.AddClaim(state.Retired, uid, e); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // watchArchived watches the last relay of each block in the record's

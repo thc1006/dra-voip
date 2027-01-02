@@ -657,6 +657,128 @@ func TestStartRetiredAddressRows(t *testing.T) {
 	}
 }
 
+// An open initialization of an earlier incarnation is abandoned when the
+// record takes a later one on row 9: a start or a round still runs the
+// transfer, and Prepare refuses the retired claim.
+func TestOpenInitOfEarlierIncarnation(t *testing.T) {
+	for _, round := range []bool{false, true} {
+		t.Run(fmt.Sprintf("round %t", round), func(t *testing.T) {
+			tn := newStartNode(t)
+			if err := tn.Ledger.update(t.Context(), func(tx *ledgerTx) error {
+				b, err := specBlocks(tn.record())
+				return errors.Join(err, tn.ensure(tx, tn.record()), tx.tx.AddBlock(tn.Record, tn.available(b[0])))
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if in, err := tn.Reconcile.Relax(t.Context(), reconcile.Init6, reconcile.Body{}, nil); err != nil || in.State != reconcile.Confirmed {
+				t.Fatalf("initialization %+v, %v; want it confirmed", in, err)
+			}
+			eo := tn.record()
+			eo.Spec.Owners = append(eo.Spec.Owners, v1alpha1.Owner{MachineUUID: testUID, NodeName: "worker-b", Incarnation: 2},
+				v1alpha1.Owner{MachineUUID: testMachine, NodeName: tn.NodeName, Incarnation: 3, RetiredClaimUIDs: []string{testUID}})
+			eo.Status = v1alpha1.EndpointOwnershipStatus{Generation: 7, WriterIncarnation: 2}
+			cfg := tn.Reconcile.Config
+			cfg.Incarnation = 3
+			tn.Reconcile = reconcile.New(cfg)
+			reconciled := func() error {
+				if round {
+					return tn.reconcileRound(t.Context())
+				}
+				return tn.reconcileStart(t.Context(), tn.record())
+			}
+
+			first := eo.DeepCopy()
+			first.Status.WriterIncarnation = 3
+			tn.restore(first)
+			if err := reconciled(); err != nil {
+				t.Fatal(err)
+			}
+			if open := tn.openIntents(t); len(open) != 0 {
+				t.Errorf("open intents %+v, want none", open)
+			}
+			if err := tn.unused(t.Context(), testUID); err == nil {
+				t.Error("the retired claim counts as unused")
+			}
+
+			tn.restore(eo)
+			if err := reconciled(); err != nil {
+				t.Fatal(err)
+			}
+			if g, err := tn.gen(t); err != nil || g.Incarnation != 3 || tn.record().Status.WriterIncarnation != 3 {
+				t.Errorf("record %+v, %v, written by incarnation %d; want 3", g, err, tn.record().Status.WriterIncarnation)
+			}
+			if b := tn.block(t); b.State != "Quarantined" {
+				t.Errorf("block %s, want Quarantined", b.State)
+			}
+			if _, err := tn.prepare(t); err == nil || !strings.Contains(err.Error(), "retired") {
+				t.Errorf("Prepare = %v, want the claim retired", err)
+			}
+		})
+	}
+}
+
+// The initialization after a transfer is lost, and the EndpointOwnership is
+// restored to before the transfer. The next transfer, of the same incarnation
+// or a later one, initializes the record.
+func TestTransferAfterRestoreToArchived(t *testing.T) {
+	for _, next := range []int64{2, 3} {
+		for _, start := range []bool{false, true} {
+			tn := newServedNode(t)
+			run := func() error {
+				if !start {
+					return tn.reconcileRound(t.Context())
+				}
+				cfg, owners := tn.Reconcile.Config, tn.record().Spec.Owners
+				cfg.Incarnation = owners[len(owners)-1].Incarnation
+				tn.Reconcile = reconcile.New(cfg)
+				return tn.reconcileStart(t.Context(), tn.record())
+			}
+			old := tn.record()
+			old.Spec.Owners[0].RetiredClaimUIDs = []string{testUID}
+			tn.transferHere()
+			tn.api.casErrs = 1
+			if err := run(); err == nil {
+				t.Fatalf("next %d, start %t: the transfer's CAS did not fail", next, start)
+			}
+			tn.restore(old)
+			if err := run(); err != nil {
+				t.Fatal(err)
+			}
+			if err := tn.unused(t.Context(), testUID); err == nil {
+				t.Errorf("next %d, start %t: the retired claim counts as unused", next, start)
+			}
+			eo := tn.record()
+			eo.Spec.Owners = append(eo.Spec.Owners, v1alpha1.Owner{MachineUUID: testMachine, NodeName: tn.NodeName, Incarnation: next})
+			eo.Spec.ConflictAck = int64(len(eo.Status.Conflicts))
+			tn.restore(eo)
+			// The first one may only settle the initialization left open.
+			err := run()
+			if errors.Is(err, reconcile.ErrRetry) {
+				err = run()
+			}
+			if w := tn.record().Status.WriterIncarnation; err != nil || w != next {
+				t.Errorf("next %d, start %t: %v, written by incarnation %d", next, start, err, w)
+			}
+		}
+	}
+}
+
+// An isolation stores the claims that the owners retired, whether it creates
+// the record or finds it without an acked generation.
+func TestIsolationStoresOwnersRetired(t *testing.T) {
+	tn := newStartNode(t)
+	eo := tn.record()
+	for _, uid := range []string{testUID, otherUID} {
+		eo.Spec.Owners[0].RetiredClaimUIDs = []string{uid}
+		if err := tn.isolate(t.Context(), eo, nil, 9); err != nil {
+			t.Fatal(err)
+		}
+		if err := tn.unused(t.Context(), uid); err == nil {
+			t.Errorf("retired claim %s counts as unused", uid)
+		}
+	}
+}
+
 // Nothing relaxes a block of a retired address, whether the record lists
 // the block or not, was written back or not, or the node started since: a
 // free block is not granted, a held one neither authorized nor granted to

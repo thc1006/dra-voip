@@ -17,6 +17,7 @@ limitations under the License.
 package state
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -185,6 +186,29 @@ func (l *LocalTx) ChangeGen(r string, f func(*Gen) error) error {
 		return err
 	}
 	g.Incarnation, g.FirstSeq, g.NextSeq, g.Counts = kept.Incarnation, kept.FirstSeq, kept.NextSeq, kept.Counts
+	return putJSON(l.tx, bs("rec", r), genKey, KindGen, &g)
+}
+
+// SetIncarnation sets the incarnation of record r, which acked no
+// generation and has no open intent, to inc.
+func (l *LocalTx) SetIncarnation(r string, inc uint64) error {
+	g, err := l.Gen(r)
+	if err != nil {
+		return err
+	}
+	if g.AckedGen > 0 {
+		return fmt.Errorf("record %s acked generation %d as incarnation %d", r, g.AckedGen, g.Incarnation)
+	}
+	intents, err := l.Intents(r)
+	if err != nil {
+		return err
+	}
+	for _, in := range intents {
+		if abandoned, err := l.Abandoned(r, in.TxnID); err != nil || !abandoned {
+			return cmp.Or(err, fmt.Errorf("record %s has intent %v open", r, in.TxnID))
+		}
+	}
+	g.Incarnation = inc
 	return putJSON(l.tx, bs("rec", r), genKey, KindGen, &g)
 }
 

@@ -39,6 +39,10 @@ var writers = map[string]struct {
 	"AddClaim":     {func(l *LocalTx) error { _, err := l.AddClaim(Granted, newUID, testGrant); return err }, "counts"},
 	"CreateRecord": {func(l *LocalTx) error { return l.CreateRecord("lab.10.77.0.12", testGen) }, "counts"},
 	"ChangeGen":    {func(l *LocalTx) error { return l.ChangeGen(testRecord, func(*Gen) error { return nil }) }, "counts gen"},
+	"SetIncarnation": {func(l *LocalTx) error {
+		r := "lab.10.77.0.12" // testRecord acked a generation
+		return errors.Join(l.CreateRecord(r, Gen{Incarnation: 1}), l.SetIncarnation(r, 2))
+	}, "counts"},
 	"AddBlock": {func(l *LocalTx) error {
 		b := BlockRecord{Def: slices.Clone(testDef), State: "Available", StateBootID: testBootID}
 		b.Def[4] = "media=udp:41000-41099"
