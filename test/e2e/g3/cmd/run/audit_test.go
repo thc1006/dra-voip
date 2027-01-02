@@ -25,6 +25,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -49,6 +50,12 @@ func recordLab(_ context.Context, r *g1.VariantRun, _ string) error {
 // m17 and ng04, one for each attempt. It returns their evidence directories.
 func formalM17(t *testing.T, commits [3]string, m17, ng04 [3]runjson.JudgmentResult) []string {
 	t.Helper()
+	return labM17(t, 2, "formal", commits, m17, ng04)
+}
+
+// labM17 is formalM17 for the runs of a series with the purpose given.
+func labM17(t *testing.T, series int, purpose runjson.Purpose, commits [3]string, m17, ng04 [3]runjson.JudgmentResult) []string {
+	t.Helper()
 	c := cases[slices.IndexFunc(cases, func(c g3.Case) bool { return c.ID == "M17" })].OnLab()
 	root, n := t.TempDir(), 0
 	if err := os.WriteFile(filepath.Join(root, "driver.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
@@ -68,7 +75,7 @@ func formalM17(t *testing.T, commits [3]string, m17, ng04 [3]runjson.JudgmentRes
 	rn := &g3.Runner{Root: root, Look: recordLab}
 	var dirs []string
 	for ; n < 3; n++ {
-		a, err := newAttempt(c, nil, 2, n+1, "formal", "lab")
+		a, err := newAttempt(c, nil, series, n+1, purpose, "lab")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -294,8 +301,84 @@ func TestOneCommit(t *testing.T) {
 			}
 		}
 		labfake.WriteFiles(t, files)
-		if err := oneCommit(c, evidence); (err == nil) != (other == 6) {
+		if err := oneCommit(c, "", evidence); (err == nil) != (other == 6) {
 			t.Errorf("run %d at another commit: %v", other, err)
 		}
+	}
+}
+
+func TestAuditCheck(t *testing.T) {
+	ng04 := [3]runjson.JudgmentResult{"fail", "holds", "holds"}
+	checks := labM17(t, 1, "check", oneHead, hold, hold)
+	pass, second, fail := checks[0], checks[1], labM17(t, 1, "check", oneHead, hold, ng04)[0]
+	series2 := labM17(t, 2, "check", oneHead, hold, hold)[0]
+	formal := labM17(t, 1, "formal", oneHead, hold, hold)[0]
+	for _, tc := range []struct {
+		name, commit, id, dir string
+		code                  int
+		out, diag             string
+		flags                 []string
+	}{
+		{"pass", "c0ffee", "M17", pass, 0, "M17 series 1 attempt 1: PASS []\nNG04 series 1 attempt 1: PASS []\n", "", nil},
+		{"attempt 2", "c0ffee", "M17", second, 0, "M17 series 1 attempt 2: PASS []\n", "", []string{"-attempt=2"}},
+		{"series 2", "c0ffee", "M17", series2, 0, "M17 series 2 attempt 1: PASS []\n", "", []string{"-series=2"}},
+		{"an Also case fails", "c0ffee", "M17", fail, 1, "M17 series 1 attempt 1: PASS []\nNG04 series 1 attempt 1: FAIL [", "", nil},
+		{"another commit", "decade", "M17", pass, 1, "", `is of commit "c0ffee", not "decade"`, nil},
+		{"a formal attempt", "c0ffee", "M17", formal, 1, "", "is not the summary of its runs", nil},
+		{"only one core case", "c0ffee", "core", pass, 1, "M17 series 1 attempt 1: PASS []\n", "K05: ", nil},
+		{"no commit", "", "M17", pass, 2, "", "usage: ", nil},
+		{"a case of Also", "c0ffee", "NG04", pass, 2, "", "usage: ", nil},
+	} {
+		var out, diag strings.Builder
+		code := run(t.Context(), append(append([]string{"audit-check", "-commit=" + tc.commit}, tc.flags...), tc.id, tc.dir), &out, &diag)
+		if code != tc.code || !strings.HasPrefix(out.String(), tc.out) || tc.out == "" && out.Len() > 0 || !strings.Contains(diag.String(), tc.diag) {
+			t.Errorf("%s: exit status %d, %q and %q, want %d, %q and %q", tc.name, code, out.String(), diag.String(), tc.code, tc.out, tc.diag)
+		}
+	}
+}
+
+// coreCases are those of docs/lab.md's table. With the cases judged from
+// their runs and those that the guide runs in other ways, they are all core
+// cases that docs/acceptance.md has on the lab.
+func TestCoreCases(t *testing.T) {
+	docs := filepath.Join("..", "..", "..", "..", "..", "docs")
+	guide, err := os.ReadFile(filepath.Join(docs, "lab.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, table, _ := strings.Cut(string(guide), "| Cases to name | What they need besides the stage |\n|---|---|\n")
+	table, _, _ = strings.Cut(table, "\n\n")
+	var named []string
+	for row := range strings.Lines(table) {
+		named = append(named, strings.Split(strings.Split(row, "|")[1], ",")...)
+	}
+	for i := range named {
+		named[i] = strings.TrimSpace(named[i])
+	}
+	if !slices.Equal(named, coreCases) {
+		t.Errorf("docs/lab.md names %q, coreCases has %q", named, coreCases)
+	}
+
+	got := []string{"D11-G1", "D11", "M01", "M02", "M04", "M20", "M21", "NG01"}
+	for _, c := range cases {
+		if slices.Contains(coreCases, c.ID) {
+			got = append(got, c.ID)
+			for _, v := range c.OnLab().Variants {
+				got = append(got, v.Also...)
+			}
+		}
+	}
+	acceptance, err := os.ReadFile(filepath.Join(docs, "acceptance.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for _, m := range regexp.MustCompile(`(?m)^\| \[([^]]+)\]\([^)]+\) \| G\d \| Yes \| lab \|`).FindAllSubmatch(acceptance, -1) {
+		want = append(want, string(m[1]))
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if got = slices.Compact(got); !slices.Equal(got, want) {
+		t.Errorf("the guide runs the core cases %q, docs/acceptance.md has %q on the lab", got, want)
 	}
 }

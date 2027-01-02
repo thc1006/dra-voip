@@ -944,6 +944,20 @@ them are PASS. It prints no verdict if one of these files is missing, or if:
 It does not read the captures and logs again. `test/e2e/g3/cmd/judge` does. That command replaces
 `verdict.json` when it is given `-overwrite`, so give it a copy of the evidence.
 
+`audit-check` reads one check in the same way. The check has to be of the commit given and to have
+run all variants. If it ran with `-series` or `-attempt`, give `audit-check` the same. With `core`
+in place of the case it reads a check of each case in the table above, all in the same `-evidence`
+directory, and says why for each case that it prints no verdict of. It takes B01 and B02 too, which
+`audit-series` refuses, as those are judged from pairs of runs. A check does not count for
+[docs/acceptance.md](acceptance.md), which takes formal series only.
+
+`-commit` is the commit of the clone that the check ran from. Only with `-preflight` does a check
+refuse a stage of another commit.
+
+```
+~/g3run audit-check -commit="$(git rev-parse HEAD)" K06 $HOME/g3-evidence
+```
+
 ### The times of X04
 
 *Not yet run from this guide.* [test/e2e/g2/x04timing](../test/e2e/g2/x04timing) runs X04's `main`
