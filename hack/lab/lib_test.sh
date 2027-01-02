@@ -380,11 +380,19 @@ while read -r p; do
   if kill -KILL "$p" 2>/dev/null; then fail "probe $p ran on after its run was stopped"; fi
 done <"$T/probes"
 
-# remote_jobs fails, printing no count, when pgrep cannot list.
-if n=$(pgrep() { return 3; } && remote_jobs); then fail "remote_jobs: $n with a pgrep that fails"; fi
-# drained stops at once then, without waiting for jobs.
-rc=0
-(pgrep() { return 3; } && sleep() { exit 9; } && HOME=$T && drained) >/dev/null 2>&1 || rc=$?
-((rc == 75)) || fail "drained with a pgrep that fails: exit $rc"
+# remote_jobs fails, printing no count, when pgrep does or prints anything
+# but one PID a line. drained stops at once then, without waiting for jobs.
+for list in fail "" " " 0 oops "$$"$'\n'oops oops$'\n'"$$" "$$ $$"; do
+  pgrep() { [[ $list != fail ]] && echo "$list"; }
+  if n=$(remote_jobs); then fail "remote_jobs: $n with a pgrep that gives '$list'"; fi
+  rc=0
+  (sleep() { exit 9; } && HOME=$T && drained) >/dev/null 2>&1 || rc=$?
+  ((rc == 75)) || fail "drained with a pgrep that gives '$list': exit $rc"
+done
+# Processes that are no jobs count as 0.
+pgrep() { printf '%s\n' "$$" "$$" "$$"; }
+n=$(remote_jobs) || fail "remote_jobs with a list of three processes: exit $?"
+[[ $n == 0 ]] || fail "remote_jobs: $n with three processes that are no jobs"
+unset -f pgrep
 
 ((fails == 0)) && echo "lib_test.sh: ok"
