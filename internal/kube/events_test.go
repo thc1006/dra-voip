@@ -18,11 +18,14 @@ package kube
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	clienttesting "k8s.io/client-go/testing"
 )
 
 // An Event about an object without a namespace is in default.
@@ -57,8 +60,20 @@ func TestEvents(t *testing.T) {
 		}
 		ev := l.Items[0]
 		if ev.Type != typ || ev.InvolvedObject != pod || ev.Source.Component != "voip-kamailio-executor" || ev.Reason != "Opened" ||
-			ev.Message != "admits calls" || ev.Count != 1 {
+			ev.Message != "admits calls" || ev.Count != 1 || ev.GenerateName != "kamailio-0." || ev.FirstTimestamp.IsZero() || ev.LastTimestamp.IsZero() {
 			t.Errorf("event %+v; want a %s Event Opened about the Pod from voip-kamailio-executor", ev, typ)
+		}
+	}
+}
+
+func TestEventsReturnError(t *testing.T) {
+	kc := fake.NewClientset()
+	refused := errors.New("no create of events")
+	kc.PrependReactor("create", "events", func(clienttesting.Action) (bool, runtime.Object, error) { return true, nil, refused })
+	e := Events{Client: kc.CoreV1(), Object: corev1.ObjectReference{Kind: "Node", Name: "worker-a"}}
+	for name, err := range map[string]error{"Warn": e.Warn(t.Context(), "R", "m"), "Note": e.Note(t.Context(), "R", "m")} {
+		if !errors.Is(err, refused) {
+			t.Errorf("%s: %v, want the API server's refusal", name, err)
 		}
 	}
 }
