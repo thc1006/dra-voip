@@ -874,10 +874,11 @@ is the variant's name. The sections of [docs/cases](cases/) say what each case d
 named after the case run alone; without them all run. The run's purpose is `check` unless `-purpose=formal` is given. A
 formal attempt runs all variants, takes `-series=<s>` and `-attempt=<n>`, and refuses to
 start unless the clone has no changes, the stage is from its commit and matches its
-`SHA256SUMS`, `dra-voip-remote/QUIET` exists, and none of the project's remote jobs runs on the
-host. A check with `-preflight` refuses in the same way. The runner does not create `QUIET`. Each
-attempt of a case, a check included, needs an evidence directory without an earlier attempt of
-that case. The runner starts in the clone:
+`SHA256SUMS`, `dra-voip-remote/QUIET` exists, none of the project's remote jobs runs on the
+host, and transparent hugepage `defrag` is at `defer` or `never`. A check with `-preflight`
+refuses in the same way. The runner does not create `QUIET`. Each attempt of a case, a check
+included, needs an evidence directory without an earlier attempt of that case. The runner starts
+in the clone:
 
 ```
 cd ~/dra-voip

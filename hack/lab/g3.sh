@@ -68,8 +68,9 @@
 # one with kubevoip it writes KubeVoIP's objects and logs to
 # OUT/record/kubevoip.
 # preflight checks what a formal run needs of the host: STAGE matches
-# its SHA256SUMS, ~/dra-voip-remote/QUIET exists and no remote gate job
-# runs. Exit status 0, 2 for usage, 1 otherwise.
+# its SHA256SUMS, ~/dra-voip-remote/QUIET exists, no remote gate job runs
+# and THP_DEFRAG, the host's transparent hugepage defrag file, has defer or
+# never, as labctl up wants it. Exit status 0, 2 for usage, 1 otherwise.
 
 # lib.sh sets a, b and kc; commands for the VMs and for wait_for expand there.
 # shellcheck disable=SC2016,SC2154
@@ -288,6 +289,8 @@ preflight() {
   local jobs
   jobs=$(remote_jobs) || { echo "g3.sh: cannot count the remote gate jobs" >&2; exit 1; }
   ((jobs == 0)) || { echo "g3.sh: remote gate jobs run on this host" >&2; exit 1; }
+  local defrag=${THP_DEFRAG:-/sys/kernel/mm/transparent_hugepage/defrag}
+  grep -q '\[\(defer\|never\)\]' "$defrag" || { echo "g3.sh: $defrag is not at defer or never" >&2; exit 1; }
 }
 
 "$cmd" "${@:4}"

@@ -1032,7 +1032,8 @@ func TestLabScriptUsage(t *testing.T) {
 }
 
 // g3.sh preflight passes a stage that matches its SHA256SUMS on a host
-// with QUIET and no remote gate job, and refuses each of the others.
+// with QUIET, no remote gate job and THP defrag at defer, and refuses each of
+// the others.
 func TestLabScriptPreflight(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -1057,11 +1058,18 @@ func TestLabScriptPreflight(t *testing.T) {
 		{"a remote job", func(t *testing.T, home, _ string) { startJob(t, home, "tail", "-f", "/dev/null") }, false},
 		// A job's shell that waits for QUIET to go does not count.
 		{"a waiting job", func(t *testing.T, home, _ string) { startJob(t, home, "sleep", "60") }, true},
+		{"defrag at madvise", func(t *testing.T, home, _ string) {
+			labfake.WriteFiles(t, map[string]string{filepath.Join(home, "defrag"): "always defer defer+madvise [madvise] never\n"})
+		}, false},
+		{"defrag at never", func(t *testing.T, home, _ string) {
+			labfake.WriteFiles(t, map[string]string{filepath.Join(home, "defrag"): "always defer defer+madvise madvise [never]\n"})
+		}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home, state, stage := t.TempDir(), t.TempDir(), t.TempDir()
 			labfake.WriteFiles(t, map[string]string{
 				filepath.Join(home, "dra-voip-remote", "QUIET"): "",
+				filepath.Join(home, "defrag"):                   "always [defer] defer+madvise madvise never\n",
 				filepath.Join(state, "current"):                 "b1\n",
 				filepath.Join(stage, "commit"):                  "c\n",
 				filepath.Join(stage, "SHA256SUMS"):              fmt.Sprintf("%x  commit\n", sha256.Sum256([]byte("c\n"))),
@@ -1070,7 +1078,7 @@ func TestLabScriptPreflight(t *testing.T) {
 			cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "hack", "lab", "g3.sh"), "preflight", stage)
 			// preflight must not need USER, which its environment may lack.
 			env := slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "USER=") })
-			cmd.Env = append(env, "HOME="+home, "LAB_STATE="+state)
+			cmd.Env = append(env, "HOME="+home, "LAB_STATE="+state, "THP_DEFRAG="+filepath.Join(home, "defrag"))
 			if b, err := cmd.CombinedOutput(); (err == nil) != tc.ok {
 				t.Errorf("g3.sh preflight: %v, want passing %v\n%s", err, tc.ok, b)
 			}
