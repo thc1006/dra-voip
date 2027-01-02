@@ -204,9 +204,17 @@ false
 {{- fail (printf "relay.tolerations: %s is not a toleration" (toJson .)) -}}
 {{- end -}}
 {{- range $k, $v := . -}}
-{{- if not (and (hasKey $fields $k) (regexMatch (get $fields $k) (toJson $v))) -}}
+{{- if not (and (hasKey $fields $k) (or (kindIs "invalid" $v) (regexMatch (get $fields $k) (toJson $v)))) -}}
 {{- fail (printf "relay.tolerations: a toleration cannot have %s: %s" $k (toJson $v)) -}}
 {{- end -}}
+{{- end -}}
+{{- $exists := eq (default "Equal" .operator) "Exists" -}}
+{{- if and $exists .value -}}
+{{- fail (printf "relay.tolerations: %s has operator Exists, which takes no value" (toJson .)) -}}
+{{- else if not (or $exists .key) -}}
+{{- fail (printf "relay.tolerations: %s has no key, which needs operator Exists" (toJson .)) -}}
+{{- else if not (or (kindIs "invalid" .tolerationSeconds) (eq (default "" .effect) "NoExecute")) -}}
+{{- fail (printf "relay.tolerations: %s has tolerationSeconds, which needs effect NoExecute" (toJson .)) -}}
 {{- end -}}
 {{- end -}}
 {{- toJson . -}}
