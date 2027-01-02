@@ -72,21 +72,32 @@ func (n *Node) WatchEpochs(ctx context.Context) error {
 		return err
 	})
 	errs := []error{err}
+	var left []ids.EpochID
 	for epoch, id := range relays {
 		alive, err := n.Alive(id)
-		old, archived := n.left[epoch]
+		_, archived := n.left[epoch]
 		switch {
 		case err != nil:
 		case alive && (archived || quarantined[epoch]):
 			err = n.killRelay(epoch)
 		case alive:
 		case archived:
-			err = n.leftEnded(ctx, epoch, old)
+			left = append(left, epoch)
 		default:
 			err = n.relayEnded(ctx, epoch)
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("relay of epoch %v: %w", epoch, err))
+		}
+	}
+	// Each of these may wait TAPI, so the first timeout leaves the rest to
+	// the next round.
+	for _, epoch := range left {
+		if err := n.leftEnded(ctx, epoch, n.left[epoch]); err != nil {
+			errs = append(errs, fmt.Errorf("archived relay of epoch %v: %w", epoch, err))
+			if errors.Is(err, context.DeadlineExceeded) {
+				break
+			}
 		}
 	}
 	n.dropRTP()
