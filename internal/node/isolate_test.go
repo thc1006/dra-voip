@@ -22,11 +22,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net"
 	"net/netip"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
+	"sync"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -380,6 +384,49 @@ func TestBadEntryKeepsLostCommit(t *testing.T) {
 	tn.api.eo.Spec.Blocks[0].AdvertisedIP = badIP
 	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err == nil || tn.lostCommit == "" {
 		t.Errorf("%v, note %q; want an error and the note kept", err, tn.lostCommit)
+	}
+}
+
+// A round and a request that isolate for row 13 at the same time share the
+// note of a lost commit, and it is removed. A start reads it meanwhile.
+func TestLostCommitOfRoundAndRequest(t *testing.T) {
+	tn := newStartNode(t)
+	tn.toRow(t, 13)
+	note := filepath.Join(t.TempDir(), "lost-commit")
+	if err := os.WriteFile(note, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tn.lostCommit = note
+	// The race detector may miss a write of a goroutine that has ended, so
+	// none ends before the others are done.
+	var wg, done sync.WaitGroup
+	done.Add(3)
+	for _, run := range []func() error{
+		func() error {
+			// Once the file is gone, only the mutex orders this read and the
+			// write of the one that removed it.
+			for deadline := time.Now().Add(publishWait); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+				if _, err := os.Stat(note); err != nil {
+					break
+				}
+			}
+			return tn.reconcileStart(t.Context(), tn.record())
+		},
+		func() error { return tn.reconcileRound(t.Context()) },
+		func() error { _, err := tn.isolateStale(t.Context()); return err },
+	} {
+		wg.Go(func() {
+			err := run()
+			done.Done()
+			done.Wait()
+			if err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if _, err := os.Stat(note); !errors.Is(err, fs.ErrNotExist) || tn.lostCommit != "" {
+		t.Errorf("note %v, lostCommit %q; want none", err, tn.lostCommit)
 	}
 }
 
