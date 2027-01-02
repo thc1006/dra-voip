@@ -37,12 +37,14 @@ import (
 )
 
 // placed is a call's call.json: its UAs, its length, whether it was placed
-// when no fault was open, the fault otherwise, and g2-path's exit status.
+// when no fault was open, whether its callee was killed in it, the fault of
+// its round and g2-path's exit status.
 type placed struct {
 	Caller  string `json:"caller"`
 	Callee  string `json:"callee"`
 	Seconds int    `json:"seconds"`
 	Settled bool   `json:"settled"`
+	Lost    bool   `json:"lost"`
 	Fault   string `json:"fault"`
 	Exit    int    `json:"exit"`
 }
@@ -58,7 +60,8 @@ const lateAnswer = time.Second
 // calls checks that each call that was answered was carried by one relay,
 // connected in time and had its media from then until its caller hung up,
 // that any other was refused, or got no answer from a Kamailio that was
-// restarting, and that no call failed while no fault was open.
+// restarting, and that no call failed while no fault was open. Of a call
+// that lost its callee it does not judge the media.
 func calls(dir string, f *findings) {
 	dirs, _ := filepath.Glob(filepath.Join(dir, "calls", "*"))
 	b, err := os.ReadFile(filepath.Join(dir, "placed.txt"))
@@ -89,7 +92,7 @@ func calls(dir string, f *findings) {
 		}
 		switch {
 		case status == 200:
-			switch n := relays[callID]; {
+			switch n := len(relays[callID]); {
 			case n == 0 && !whole:
 				f.voidf("call %s was answered, and no journal that was read shows its relay", name)
 			case n != 1:
@@ -99,6 +102,12 @@ func calls(dir string, f *findings) {
 			hungUp, err := g2.SentAt(log, time.Now(), "BYE")
 			if err != nil {
 				f.failf("call %s, placed during %q, was answered, and its caller did not hang up: %v", name, p.Fault, err)
+				continue
+			}
+			if p.Exit != 0 {
+				f.failf("call %s, placed during %q, was answered but did not end as it should", name, p.Fault)
+			}
+			if p.Lost {
 				continue
 			}
 			connected, _ := g2.AnsweredAt(log, hungUp) // final found it
@@ -128,9 +137,6 @@ func calls(dir string, f *findings) {
 					f.failf("call %s, placed during %q, was answered, and its callee did not learn of its end: %v", name, p.Fault, err)
 				}
 			}
-			if p.Exit != 0 {
-				f.failf("call %s, placed during %q, was answered but did not end as it should", name, p.Fault)
-			}
 		case p.Settled:
 			f.failf("call %s got status %d while no fault was open", name, status)
 		case status == 0 && p.Fault != "kamailio-restart":
@@ -139,10 +145,11 @@ func calls(dir string, f *findings) {
 	}
 }
 
-// carriers returns how many relays carried each call, by Call-ID, and
-// whether the journal of every relay in the watch was read whole.
-func carriers(dir string, f *findings) (map[string]int, bool) {
-	out := map[string]int{}
+// carriers returns the epochs of the relays that carried each call, by
+// Call-ID, and whether the watch and the journal of every relay in it were
+// read whole.
+func carriers(dir string, f *findings) (map[string][]string, bool) {
+	out := map[string][]string{}
 	epochs, err := g1.Watched[v1alpha1.RelayEpoch](filepath.Join(dir, "epochs-watch.json"))
 	whole := err == nil
 	read := map[string]bool{}
@@ -158,7 +165,7 @@ func carriers(dir string, f *findings) (map[string]int, bool) {
 		}
 		whole = whole && err == nil
 		for id := range carried(records) {
-			out[id]++
+			out[id] = append(out[id], re.Spec.Epoch)
 		}
 	}
 	return out, whole

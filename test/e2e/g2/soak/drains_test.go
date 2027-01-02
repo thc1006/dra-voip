@@ -17,6 +17,7 @@ limitations under the License.
 package soak
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -59,10 +60,76 @@ func TestDrainsWithoutRecord(t *testing.T) {
 	}
 }
 
-func TestQuarantines(t *testing.T) {
-	quarantine := func(reason string) string {
-		return `{"kind":"List","items":[{"spec":{"node":"w1","block":"b1","reason":"` + reason + `","observedAt":"2026-12-17T12:00:09Z","epochs":["e-u1"]}}]}`
+// unproven is the event of u1's RelayEpoch whose evidence has n calls
+// without an end.
+func unproven(n int) string {
+	return strings.Replace(epochEvent("u1", "Ended", "PlannedEnd"), `"status":{`,
+		fmt.Sprintf(`"status":{"kamailio":{"evidence":{"nonce":"n","tokenStable":true,"outOfCandidates":true,"unterminated":%d}},`, n), 1)
+}
+
+// loseCallee has call 001 lose ua-b, which then leaves nothing.
+func loseCallee(f files) {
+	f["epochs-watch.json"] += unproven(0) + unproven(1) // the last one counts
+	f["calls/001/call.json"] = strings.Replace(f["calls/001/call.json"], `"settled":true`, `"settled":true,"lost":true`, 1)
+	delete(f, "calls/001/ua-b/out/pjsua.log")
+	delete(f, "calls/001/ua-b/out/rec.wav")
+}
+
+func TestEvidenceOfLostCallee(t *testing.T) {
+	for _, tc := range []struct{ name, old, new string }{
+		{"no call without an end", `"unterminated":1`, `"unterminated":0`},
+		{"another call without an end", `"unterminated":1`, `"unterminated":2`},
+		{"a dialog left", `"unterminated":1`, `"unterminated":1,"profiles":1`},
+		{"a token that changed", `"tokenStable":true`, `"tokenStable":false`},
+		{"a set still a candidate", `"outOfCandidates":true`, `"outOfCandidates":false`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := goodRun(t)
+			loseCallee(f)
+			f["epochs-watch.json"] = strings.ReplaceAll(f["epochs-watch.json"], tc.old, tc.new)
+			f["blockquarantines.json"] = quarantine("CleaningDeadline")
+			var got findings
+			quarantines(f.write(t), &got)
+			if len(got.fails) != 1 || len(got.voids) > 0 || !strings.HasPrefix(got.fails[0], `epoch e-u1, whose calls ["001"] lost their callee, has the evidence`) {
+				t.Errorf("quarantines() fails %q and voids %q, want the evidence alone to fail", got.fails, got.voids)
+			}
+		})
 	}
+}
+
+// TestLostCalleeUnread has one file of a good run with a lost callee missing or unreadable.
+func TestLostCalleeUnread(t *testing.T) {
+	for _, tc := range []struct{ name, text string }{
+		{name: "calls/001/call.json"},
+		{name: "calls/001/call.json", text: "{"},
+		{name: "calls/001/ua-a/out/pjsua.log"},
+		{name: "calls/001/ua-a/out/pjsua.log", text: "\n"},
+		{name: "relays/u1.journal"},
+		{name: "epochs-watch.json"},
+		{name: "blockquarantines.json"},
+	} {
+		t.Run(tc.name+tc.text, func(t *testing.T) {
+			f := goodRun(t)
+			loseCallee(f)
+			f["blockquarantines.json"] = quarantine("CleaningDeadline")
+			if f[tc.name] = tc.text; tc.text == "" {
+				delete(f, tc.name)
+			}
+			var got findings
+			quarantines(f.write(t), &got)
+			if len(got.fails) > 0 || len(got.voids) == 0 {
+				t.Errorf("quarantines() fails %q and voids %q, want only voids", got.fails, got.voids)
+			}
+		})
+	}
+}
+
+// quarantine lists b1's, of relay u1, for reason.
+func quarantine(reason string) string {
+	return `{"kind":"List","items":[{"spec":{"node":"w1","block":"b1","reason":"` + reason + `","observedAt":"2026-12-17T12:00:09Z","epochs":["e-u1"]}}]}`
+}
+
+func TestQuarantines(t *testing.T) {
 	for _, tc := range []runCase{
 		{name: "a quarantine without a restart", change: func(f files) { f["blockquarantines.json"] = quarantine("KamailioDistrusted") },
 			kind: "soak-quarantines", result: "fail", want: "to Quarantined for KamailioDistrusted"},
@@ -82,6 +149,25 @@ func TestQuarantines(t *testing.T) {
 			f["blockquarantines.json"] = quarantine("ForeignSocket")
 			f["rounds.jsonl"] = strings.Replace(f["rounds.jsonl"], "pod-delete", "kamailio-restart", 1)
 		}, kind: "soak-quarantines", result: "fail", want: "to Quarantined for ForeignSocket"},
+		{name: "a call that lost its callee", change: func(f files) { loseCallee(f); f["blockquarantines.json"] = quarantine("CleaningDeadline") }},
+		{name: "a lost callee and another quarantine", change: func(f files) { loseCallee(f); f["blockquarantines.json"] = quarantine("KamailioDistrusted") },
+			kind: "soak-quarantines", result: "fail", want: `calls ["001"] lost their callee, and the block of their relay's epoch e-u1 was not quarantined for CleaningDeadline`},
+		{name: "a lost callee, and a block of another relay", change: func(f files) {
+			loseCallee(f)
+			f["blockquarantines.json"] = strings.Replace(quarantine("CleaningDeadline"), "e-u1", "e-u2", 1)
+		}, kind: "soak-quarantines", result: "fail", want: `calls ["001"] lost their callee`},
+		{name: "a cleaning deadline without a lost callee", change: func(f files) { f["blockquarantines.json"] = quarantine("CleaningDeadline") },
+			kind: "soak-quarantines", result: "fail", want: "no call of its relay lost its callee"},
+		{name: "a lost callee, and no evidence", change: func(f files) {
+			loseCallee(f)
+			f["epochs-watch.json"] = strings.Replace(f["epochs-watch.json"], unproven(0)+unproven(1), "", 1)
+			f["blockquarantines.json"] = quarantine("CleaningDeadline")
+		}, kind: "soak-quarantines", result: "void", want: `epoch e-u1, whose calls ["001"] lost their callee, has no evidence`},
+		{name: "a lost callee, and a call that did not end", change: func(f files) {
+			loseCallee(f)
+			f["blockquarantines.json"] = quarantine("CleaningDeadline")
+			f["calls/001/call.json"] = strings.Replace(f["calls/001/call.json"], `"exit":0`, `"exit":1`, 1)
+		}, kind: "soak-calls", result: "fail", want: "did not end as it should"},
 		{name: "no quarantines read", change: remove("blockquarantines.json"), kind: "soak-quarantines soak-leaks", result: "void", want: "blockquarantines.json"},
 	} {
 		t.Run(tc.name, tc.run)
