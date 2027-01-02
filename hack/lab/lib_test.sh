@@ -380,4 +380,11 @@ while read -r p; do
   if kill -KILL "$p" 2>/dev/null; then fail "probe $p ran on after its run was stopped"; fi
 done <"$T/probes"
 
+# remote_jobs fails, printing no count, when pgrep cannot list.
+if n=$(pgrep() { return 3; } && remote_jobs); then fail "remote_jobs: $n with a pgrep that fails"; fi
+# drained stops at once then, without waiting for jobs.
+rc=0
+(pgrep() { return 3; } && sleep() { exit 9; } && HOME=$T && drained) >/dev/null 2>&1 || rc=$?
+((rc == 75)) || fail "drained with a pgrep that fails: exit $rc"
+
 ((fails == 0)) && echo "lib_test.sh: ok"

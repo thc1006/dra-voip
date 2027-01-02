@@ -1048,6 +1048,12 @@ func TestLabScriptPreflight(t *testing.T) {
 		{"a changed stage", func(t *testing.T, _, stage string) {
 			labfake.WriteFiles(t, map[string]string{filepath.Join(stage, "commit"): "d\n"})
 		}, false},
+		{"no process list", func(t *testing.T, home, _ string) {
+			if err := os.WriteFile(filepath.Join(home, "pgrep"), []byte("#!/bin/sh\nexit 2\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", home+":"+os.Getenv("PATH"))
+		}, false},
 		{"a remote job", func(t *testing.T, home, _ string) { startJob(t, home, "tail", "-f", "/dev/null") }, false},
 		// A job's shell that waits for QUIET to go does not count.
 		{"a waiting job", func(t *testing.T, home, _ string) { startJob(t, home, "sleep", "60") }, true},
@@ -1062,7 +1068,9 @@ func TestLabScriptPreflight(t *testing.T) {
 			})
 			tc.prep(t, home, stage)
 			cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "hack", "lab", "g3.sh"), "preflight", stage)
-			cmd.Env = append(os.Environ(), "HOME="+home, "LAB_STATE="+state)
+			// preflight must not need USER, which its environment may lack.
+			env := slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "USER=") })
+			cmd.Env = append(env, "HOME="+home, "LAB_STATE="+state)
 			if b, err := cmd.CombinedOutput(); (err == nil) != tc.ok {
 				t.Errorf("g3.sh preflight: %v, want passing %v\n%s", err, tc.ok, b)
 			}

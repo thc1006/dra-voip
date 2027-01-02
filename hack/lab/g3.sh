@@ -285,7 +285,9 @@ record() {
 preflight() {
   (cd "$stage" && sha256sum --quiet -c SHA256SUMS) || { echo "g3.sh: the stage does not match its SHA256SUMS" >&2; exit 1; }
   [[ -e ~/dra-voip-remote/QUIET ]] || { echo "g3.sh: no ~/dra-voip-remote/QUIET" >&2; exit 1; }
-  (($(remote_jobs) == 0)) || { echo "g3.sh: remote gate jobs run on this host" >&2; exit 1; }
+  local jobs
+  jobs=$(remote_jobs) || { echo "g3.sh: cannot count the remote gate jobs" >&2; exit 1; }
+  ((jobs == 0)) || { echo "g3.sh: remote gate jobs run on this host" >&2; exit 1; }
 }
 
 "$cmd" "${@:4}"
