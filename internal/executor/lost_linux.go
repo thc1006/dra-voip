@@ -90,7 +90,7 @@ func (e *Executor) record(ctx context.Context) (Record, error) {
 			}
 			relays, rerr := e.counted(ctx)
 			unread := callsUnread
-			if rerr == nil && !r.Lost {
+			if rerr == nil {
 				var left []string
 				left, rerr = e.leftRelays(ctx)
 				relays, unread = append(relays, left...), relaysUnread
@@ -300,7 +300,7 @@ func (e *Executor) counted(ctx context.Context) ([]string, error) {
 
 // leftRelays returns the relays that are neither registered nor marked and
 // that an acknowledged SetAuthority names, or that none names and that drain
-// or have ended. A record that is gone may have had them as candidates.
+// or have ended. A lost record may lack them, also once it is marked lost.
 func (e *Executor) leftRelays(ctx context.Context) ([]string, error) {
 	sets, err := e.allSets(ctx)
 	if err != nil {
