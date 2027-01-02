@@ -16,11 +16,13 @@
 after it answered the first turn and once after an eviction made it refuse."""
 import argparse
 import contextlib
+import filecmp
 import http.client
 import http.server
 import json
 import signal
 import sys
+import tempfile
 import threading
 import traceback
 from pathlib import Path
@@ -134,31 +136,47 @@ def call(binary, out, evicted, observe):
             (out / "http.json").write_text(json.dumps(turns))
 
 
-def judge(binary, out, evicted, observe):
-    """Check what call wrote, and return the IDs of the session and the workers."""
+def judge(binary, out, graded, evicted, observe):
+    """Check what call wrote to out, have it graded in graded, and return the IDs
+    of the session and the workers."""
     events, workers, packets = (json.loads((out / f"{name}.json").read_text()) for name in ("events", "workers", "packets"))
     check_events(events, evicted)
+    require((out / "http.json").exists() == observe, "http.json belongs to --observe, and only to it")
     if observe:
         check_http(events, workers, json.loads((out / "http.json").read_text()), evicted)
-    grade(binary, out, [bytes.fromhex(packet) for _, packet in packets],
+    grade(binary, graded, [bytes.fromhex(packet) for _, packet in packets],
           [("fallback", 12) if evicted else ("odd", 30), ("even", 30)])
     return [events[0]["Action"]["Session"], *workers]
+
+
+def recheck(binary, out, evicted, observe):
+    """Judge a saved call again, and require the same plan, recording and report."""
+    with tempfile.TemporaryDirectory() as tmp:
+        ids = judge(binary, out, Path(tmp), evicted, observe)
+        same, _, _ = filecmp.cmpfiles(out, tmp, ("plan.json", "call.wav", "report.json"), shallow=False)
+    require(len(same) == 3, f"of the plan, the recording and the report only {same} are as made again")
+    return ids
 
 
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # by way of worker() and process()
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--bin", type=Path, required=True)
-    p.add_argument("--out", type=Path, required=True, help="new directory for both calls")
+    p.add_argument("--out", type=Path, required=True, help="directory for both calls, new unless --saved")
+    p.add_argument("--saved", action="store_true", help="check the calls that are in --out and make none")
     p.add_argument("--observe", action="store_true", help="put an observer between gateway and worker, which logs who got each turn")
     args = p.parse_args()
-    args.out.mkdir()
-    ids = []
+    binary, ids = args.bin.resolve(), []
+    if not args.saved:
+        args.out.mkdir()
     for name, evicted in (("answered", False), ("evicted", True)):
         out = args.out.resolve() / name
-        out.mkdir()
-        call(args.bin.resolve(), out, evicted, args.observe)
-        seen = judge(args.bin.resolve(), out, evicted, args.observe)
+        if args.saved:
+            seen = recheck(binary, out, evicted, args.observe)
+        else:
+            out.mkdir()
+            call(binary, out, evicted, args.observe)
+            seen = judge(binary, out, out, evicted, args.observe)
         ids += seen
         print(json.dumps({name: dict(zip(("session", "before", "after"), seen))}), flush=True)
     require(len(set(ids)) == 6, "a session or a worker was seen twice")
