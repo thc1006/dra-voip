@@ -94,6 +94,7 @@ const (
 )
 
 func TestNG15Killed(t *testing.T) {
+	t.Parallel()
 	good, kill, log, id := ng15KilledRun(t)
 	_, _, c := good.setUp(m13Length)
 	noRollback := func(edit func(*Run, *string)) func(*Run, *Kill, *string) {
@@ -230,6 +231,7 @@ func TestNG15Killed(t *testing.T) {
 // the record puts the kill after the re-INVITE. A block without a quarantine
 // fails the run when kill.json says that a running relay was killed.
 func TestNG15KilledVerdict(t *testing.T) {
+	t.Parallel()
 	good, kill, log, _ := ng15KilledRun(t)
 	early := func(_ *Run, k *Kill) { k.From, k.To = k.From.Add(-time.Second), k.To.Add(-time.Second) }
 	late := func(_ *Run, k *Kill) { k.From, k.To = k.From.Add(time.Second), k.To.Add(time.Second) }

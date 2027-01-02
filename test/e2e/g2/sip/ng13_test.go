@@ -295,6 +295,7 @@ func TestRefused(t *testing.T) {
 }
 
 func TestNG13CutLog(t *testing.T) {
+	t.Parallel()
 	whole, _ := m01Run(t)
 	whole.A.SIP, whole.B.SIP = ng13Logs(t)
 	failed, empty, first, replies := whole, whole, whole, whole

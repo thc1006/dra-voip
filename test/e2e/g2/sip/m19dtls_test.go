@@ -209,6 +209,7 @@ func TestReadRefused(t *testing.T) {
 // A run of M19's dtls keeps the path's judgments, and path-rollback rests on
 // the bridge capture, the relay's epoch and its log.
 func TestRolledBackJudgments(t *testing.T) {
+	t.Parallel()
 	good, id := refusedRun(t)
 	dir, call, relay := pathRun(t, good, m19Log(id, "1"))
 	r := runjson.Run{Files: []runjson.File{{ID: "bridge-pcap"}}}

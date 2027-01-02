@@ -86,6 +86,7 @@ func TestSilentBystander(t *testing.T) {
 // A 408 that ua-a got because ua-b fell silent voids each case. It fails
 // them when Kamailio did not send the INVITE on, or got a final response.
 func TestSilentCallee(t *testing.T) {
+	t.Parallel()
 	m09, m09c := m09Run(t, 200*time.Second, 600)
 	m06, m06c := m06Run(t)
 	ng13, ng13c := ng13Run(t)
