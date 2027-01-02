@@ -46,7 +46,7 @@ func kamailioFiles() map[string]string {
 		"claim-2b.json":         `{"metadata": {"uid": "u2"}}`,
 		"record-after.json": `{"spec": {"blocks": [{"name": "b0", "advertisedIP": "10.77.0.11", "mediaFirst": 20256, "mediaLast": 20511},
   {"name": "b1", "advertisedIP": "10.77.0.11", "mediaFirst": 20512, "mediaLast": 20767}]}}`,
-		"controlterms.json": `{"kind": "List", "items": [{"metadata": {"name": "kamailio-0"}, "status": {"fenceAck": {"incarnation": "i2"}}}]}`,
+		"controlterms.json": `{"kind": "List", "items": [{"metadata": {"name": "kamailio-0"}, "status": {"admission": "Open", "fenceAck": {"incarnation": "i2"}}}]}`,
 		"relayepochs.json": `{"kind": "List", "items": [
   {"spec": {"node": "worker-a", "claimUID": "u1"}, "status": {"kamailio": {"registered": true, "token": "i2"}}},
   {"spec": {"node": "worker-b", "claimUID": "u2"}, "status": {"kamailio": {"registered": true, "token": "i2"}}}]}`,
@@ -136,6 +136,10 @@ func TestO01Kamailio(t *testing.T) {
 		{"relay-1b registered before the restart, relay-2b's claim cut", map[string]string{"relayepochs.json": otherToken, "claim-2b.json": cut}, results{"o01-relays": "fail"}},
 		{"relay-1b not registered", map[string]string{"relayepochs.json": edit("relayepochs.json", "true", "false")}, results{"o01-relays": "fail"}},
 		{"no incarnation", map[string]string{"controlterms.json": edit("controlterms.json", "i2", "")}, results{"o01-relays": "void"}},
+		{"Kamailio closed", map[string]string{"controlterms.json": edit("controlterms.json", "Open", "Closed")}, results{"o01-relays": "fail"}},
+		{"Kamailio closed, relay-2b's claim cut", map[string]string{"controlterms.json": edit("controlterms.json", "Open", "ClosedUnconfirmed"), "claim-2b.json": cut}, results{"o01-relays": "fail"}},
+		{"Kamailio not read", map[string]string{"controlterms.json": edit("controlterms.json", "Open", "Unknown")}, results{"o01-relays": "void"}},
+		{"no admission", map[string]string{"controlterms.json": edit("controlterms.json", "Open", "")}, results{"o01-relays": "void"}},
 		{"no RelayEpochs", map[string]string{"relayepochs.json": "-"}, results{"o01-relays": "void"}},
 		{"no RelayEpoch of relay-2b", map[string]string{"claim-2b.json": "{}"}, results{"o01-relays": "void"}},
 	} {
