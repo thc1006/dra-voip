@@ -127,7 +127,8 @@ func auditAttempt(c g3.Case, series, n int, dir string) ([]g1.Summary, error) {
 		// A run judged for a case in Also has the files of this one.
 		var r struct{ Files []runjson.File }
 		vdir := filepath.Join(dir, name)
-		errs = append(errs, g2.ReadJSON(vdir, "run.json", &r), g3.ChangedFiles(vdir, r.Files))
+		errs = append(errs, g2.ReadJSON(vdir, "run.json", &r))
+		errs = append(errs, g3.ChangedFiles(vdir, r.Files))
 		v := c.Variants[slices.IndexFunc(c.Variants, func(v g3.Variant) bool { return v.Name == name })]
 		for _, x := range v.Also {
 			i := slices.IndexFunc(attempts, func(a g1.Attempt) bool { return a.CaseID == x })
