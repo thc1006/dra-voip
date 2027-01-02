@@ -97,6 +97,20 @@ func TestEvidenceOfLostCallee(t *testing.T) {
 	}
 }
 
+// TestLostCalleeOfSecondEpoch has claim u1 with an epoch before the one that
+// its journal was sealed under.
+func TestLostCalleeOfSecondEpoch(t *testing.T) {
+	f := goodRun(t)
+	loseCallee(f)
+	f["epochs-watch.json"] = strings.NewReplacer("re-u1", "re-u0", "e-u1", "e-u0").Replace(epochEvent("u1", "Registrable", "")) + f["epochs-watch.json"]
+	f["blockquarantines.json"] = quarantine("CleaningDeadline")
+	var got findings
+	quarantines(f.write(t), &got)
+	if len(got.fails)+len(got.voids) > 0 {
+		t.Errorf("quarantines() fails %q and voids %q, want none", got.fails, got.voids)
+	}
+}
+
 // TestLostCalleeUnread has one file of a good run with a lost callee missing or unreadable.
 func TestLostCalleeUnread(t *testing.T) {
 	for _, tc := range []struct{ name, text string }{
