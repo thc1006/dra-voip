@@ -339,3 +339,15 @@ func TestRegisteredPushed(t *testing.T) {
 		t.Errorf("pushes on connecting %+v, want %+v", ps, want)
 	}
 }
+
+// The mark of an epoch that was never ready to register does not take the
+// place of its token.
+func TestRegisteredNeverReady(t *testing.T) {
+	tn := newTestNode(t)
+	alive := true
+	epoch := tn.serving(t, &alive)
+	k := v1alpha1.RelayKamailioStatus{Registered: true, Token: "t1", Candidate: true}
+	if err := tn.registered(t.Context(), epoch, k); err != nil || tn.epochOf(t, epoch).RegisteredToken != "t1" {
+		t.Errorf("%v, token %q, want t1", err, tn.epochOf(t, epoch).RegisteredToken)
+	}
+}

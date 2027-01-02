@@ -634,9 +634,8 @@ var errRelayEpochGone = errors.New("its RelayEpoch does not exist")
 // Unregistered or Recreated, and reports whether it did. For any other
 // epoch that was ready to register and has no token, it first reads the
 // RelayEpoch, and fails if it cannot. A registration found only then has no
-// cleaning evidence and counts too. Any other epoch without a token has no mark:
-// Kamailio's executor marks only those a SetAuthority names, and
-// voip-controller names only Registrable ones.
+// cleaning evidence and counts too. Any other epoch without a token was never
+// a candidate, marked or not: voip-controller names only Registrable ones.
 func (n *Node) quarantineUnregistered(ctx context.Context, name string, b state.BlockRecord) (bool, error) {
 	var e state.Epoch
 	err := n.Ledger.view(func(tx *ledgerTx) (err error) { e, _, err = tx.tx.Epoch(n.Record, b.Epoch); return err })

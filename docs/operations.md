@@ -1521,9 +1521,10 @@ of Kamailio is a new incarnation. After a registered relay ends, dra-voip-node p
 block back in service only with evidence from the same incarnation that the relay's calls
 have ended. So a relay registered before a restart of Kamailio keeps running, but once
 it ends, after a drain or a delete of its Pod, its block goes to Quarantined with the
-reason `KamailioDistrusted`. So does the block of a relay whose RelayEpoch has
-`status.kamailio.candidate`, registered or not: its set may have had calls that the
-executor's record does not have, so there is no evidence that they ended.
+reason `KamailioDistrusted`. So does the block of a relay that was ready to
+register and whose RelayEpoch has `status.kamailio.candidate`, registered or not: its set
+may have had calls that the executor's record does not have, so there is no evidence that
+they ended.
 
 Do not delete the RelayEpoch of a running relay. Until the relay has reported that its
 drain is complete, dra-voip-node creates it again, but when the relay was ready to
@@ -1564,7 +1565,7 @@ release shows it.
 
 2. After a restart, once the ControlTerm's admission is `Open` with the new incarnation in
    the reason, print the incarnation, and with it as `<incarnation>` list the blocks that
-   go to Quarantined when their relays end, each with its node, its set and the phase of
+   can go to Quarantined when their relays end, each with its node, its set and the phase of
    its relay. If the admission stays `Closed`, go on as
    [Reopening Kamailio](#reopening-kamailio-after-its-executor-closed-it) says.
 
@@ -1577,9 +1578,12 @@ release shows it.
        [.spec.node, .spec.block, .spec.setID, .status.node.phase] | @tsv'
    ```
 
-3. Drain and end these relays when it suits their calls. Each block then shows in the
-   quarantines list of [What to look at](#what-to-look-at). *Followed on kind with
-   `kamailio`, for relays without a call.*
+   The list can also have a relay that was never ready to register. The mark alone does not
+   send its block to Quarantined.
+
+3. Drain and end these relays when it suits their calls. Each block that goes to
+   Quarantined then shows in the quarantines list of [What to look at](#what-to-look-at).
+   *Followed on kind with `kamailio`, for relays without a call.*
 
 4. Retire each of these blocks, then add a new block in its place, as
    [Retiring a block](#retiring-a-block) says. Give the new block a `kamailioSetID` that no
@@ -1623,7 +1627,7 @@ before it. The new Pod's set database is empty: the executor writes the rows
 of all sets whose relay Kamailio's node has a route to and reloads Kamailio once, at the
 earliest 10 seconds after its start. New calls get 503 until Kamailio has these sets, which
 takes longer with a relay that does not answer.
-A relay that was registered before such a restart, or whose
+A relay that was registered before such a restart, or that was ready to register and whose
 RelayEpoch has `status.kamailio.candidate` after it, keeps running, but its block goes to
 Quarantined when it ends and never comes back. Read
 [Replacing blocks after a restart of Kamailio](#replacing-blocks-after-a-restart-of-kamailio)
