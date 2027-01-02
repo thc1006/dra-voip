@@ -157,6 +157,7 @@ func (n *Node) isolate(ctx context.Context, eo *v1alpha1.EndpointOwnership, bloc
 		return nil
 	})
 	if err != nil {
+		n.Ledger.refused.Store(true) // also when a step of it failed
 		return errors.Join(err, n.killHolders(ctx, eo, blocks))
 	}
 	n.mu.Lock()
