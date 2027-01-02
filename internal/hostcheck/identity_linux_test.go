@@ -49,6 +49,8 @@ func TestProductUUIDFormat(t *testing.T) {
 		"8C6D3F0E-2B7A-4F1E-9D5C-3A2B1C0D9E8F\n",
 		"8c6d3f0e2b7a4f1e9d5c3a2b1c0d9e8f\n",
 		"8c6d3f0e-2b7a-4f1e-9d5c-3a2b1c0d9e8\n",
+		"8c6d3f0e_2b7a-4f1e-9d5c-3a2b1c0d9e8f\n",
+		"8c6d3f0e-2b7a-4f1e-9d5c-3a2b1c0d9e8g\n",
 		id + "\n\n",
 		" " + id + "\n",
 		"",

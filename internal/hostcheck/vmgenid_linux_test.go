@@ -17,8 +17,11 @@ limitations under the License.
 package hostcheck
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -60,5 +63,20 @@ func TestVMGenIDDetection(t *testing.T) {
 				t.Errorf("got vm %t bound %t, %v; want %t %t", vm, bound, err, tc.vm, tc.bound)
 			}
 		})
+	}
+}
+
+func TestVMGenIDUnread(t *testing.T) {
+	oldInfo, oldDirs := cpuinfoPath, vmgenidDriverDirs
+	t.Cleanup(func() { cpuinfoPath, vmgenidDriverDirs = oldInfo, oldDirs })
+	cpuinfoPath = filepath.Join(t.TempDir(), "cpuinfo")
+	if _, _, err := VMGenID(); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("no cpuinfo: %v", err)
+	}
+	// The VM is reported even when the driver's devices are unknown.
+	writeFile(t, cpuinfoPath, "flags\t\t: hypervisor\n")
+	vmgenidDriverDirs = []string{cpuinfoPath}
+	if vm, bound, err := VMGenID(); !vm || bound || !errors.Is(err, syscall.ENOTDIR) {
+		t.Errorf("driver directory unread: vm %t, bound %t, %v; want a VM and ENOTDIR", vm, bound, err)
 	}
 }
