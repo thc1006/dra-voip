@@ -167,6 +167,81 @@ func TestArchivedEpochUnnamed(t *testing.T) {
 	}
 }
 
+// A round that cannot remove the config directory of an archived relay, or
+// read its RelayEpoch, leaves the rest to the next one, which looks for the
+// RelayEpoch under both of its names. Its end is written once.
+func TestWatchEpochsAfterTransferRetries(t *testing.T) {
+	tn := newServedNode(t)
+	alive := false
+	epoch := tn.started(t, &alive)
+	first := tn.recorded(t, epoch)
+	second := v1alpha1.RelayEpochName(tn.NodeName, testBlock, epoch.String(), true)
+	tn.res.mu.Lock()
+	tn.res.objs[second] = tn.res.objs[first]
+	tn.res.objs[second].Name = second
+	delete(tn.res.objs, first)
+	tn.res.mu.Unlock()
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		return tx.ChangeEpoch(testRecord, epoch, func(e *state.Epoch) error { e.RelayEpoch = ""; return nil })
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tn.dumps = nil
+	tn.transferHere()
+	if err := tn.reconcileRound(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	claims, unread := tn.Claims, errors.New("no answer")
+	tn.Claims = filepath.Join(claims, "none")
+	if err := tn.WatchEpochs(t.Context()); !errors.Is(err, os.ErrNotExist) || len(tn.relays) != 1 {
+		t.Errorf("no claims directory: %v, %d relays watched; want it returned and 1", err, len(tn.relays))
+	}
+	tn.Claims, tn.res.getErr = claims, unread
+	if err := tn.WatchEpochs(t.Context()); !errors.Is(err, unread) || len(tn.relays) != 1 {
+		t.Errorf("RelayEpoch not read: %v, %d relays watched; want it returned and 1", err, len(tn.relays))
+	}
+	if err := tn.WatchEpochs(t.Context()); err != nil || len(tn.relays)+len(tn.left) != 0 {
+		t.Errorf("%v, %d relays and %d archived epochs still watched", err, len(tn.relays), len(tn.left))
+	}
+	if err := errors.Join(tn.restartNode(t), tn.WatchEpochs(t.Context())); err != nil {
+		t.Errorf("after a restart: %v", err)
+	}
+	if re, err := tn.res.Get(t.Context(), second); err != nil || re.Status.Node.Phase != "Ended" || tn.res.updates != 1 {
+		t.Errorf("phase %q, %v, %d status writes; want Ended and 1", re.Status.Node.Phase, err, tn.res.updates)
+	}
+}
+
+// A transfer that cannot check the relay of the record it archives kills
+// the holders of the blocks' ports and does not initialize the record. The
+// next round does.
+func TestTransferArchivedUnchecked(t *testing.T) {
+	tn := newServedNode(t)
+	relay := tn.relayOnGate(t)
+	tn.transferHere()
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		epoch := ids.EpochID{9}
+		e := state.Epoch{Block: testBlock, ClaimUID: testUID, CallerPID: uint32(os.Getpid()), CallerStart: 7, BootID: testUID}
+		return errors.Join(tx.AddEpoch(testRecord, epoch, e),
+			tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error { b.Epoch = epoch; return nil }))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alive, unread := tn.Alive, errors.New("stat not read")
+	tn.Alive = func(proc.Identity) (bool, error) { return false, unread }
+	if err := tn.reconcileRound(t.Context()); !errors.Is(err, unread) || tn.record().Status.WriterIncarnation != 1 {
+		t.Errorf("round: %v, record written by incarnation %d; want %v and 1", err, tn.record().Status.WriterIncarnation, unread)
+	}
+	checkKilled(t, relay)
+	tn.Alive = alive
+	tn.setDumps(nil)
+	if err := tn.reconcileRound(t.Context()); err != nil || tn.record().Status.WriterIncarnation != 2 {
+		t.Errorf("next round: %v, record written by incarnation %d; want 2", err, tn.record().Status.WriterIncarnation)
+	}
+}
+
 // An epoch whose end was recorded before the transfer keeps its own end
 // reason.
 func TestWatchEpochsAfterTransferKeepsEnd(t *testing.T) {
