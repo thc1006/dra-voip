@@ -21,6 +21,7 @@ package node
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -100,6 +101,24 @@ func TestUnprepareReleasesPrepared(t *testing.T) {
 	// kubelet may call again.
 	if err := tn.unprepare(t, testUID); err != nil {
 		t.Errorf("second Unprepare: %v", err)
+	}
+}
+
+// Unprepare publishes the block Cleaning, also when the kubelet gives up
+// then. The other block keeps its taint.
+func TestUnpreparePublishesTaint(t *testing.T) {
+	tn, _, other, taints := publishTwo(t)
+	tn.mustPrepare(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	boottime := tn.Boottime
+	tn.Boottime = func() int64 { cancel(); return boottime() }
+	c := kubeletplugin.NamespacedObject{UID: testUID}
+	if res, err := tn.UnprepareResourceClaims(ctx, []kubeletplugin.NamespacedObject{c}); err != nil || res[testUID] != nil {
+		t.Fatalf("Unprepare = %v, %v", res[testUID], err)
+	}
+	if want := (taintsPlugin{testBlock: "Cleaning", other: "Cooling"}); !maps.Equal(taints, want) {
+		t.Errorf("published taints %v, want %v", taints, want)
 	}
 }
 
