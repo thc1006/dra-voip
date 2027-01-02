@@ -236,8 +236,12 @@ false
 {{- fail (printf "relay.resources.%s must name resources, not %s" $kind (toJson $amounts)) -}}
 {{- end -}}
 {{- range $name, $v := $amounts -}}
+{{- $swap := and (eq $name "swap") (eq $kind "limits") -}}
+{{- if not (or $swap (regexMatch "^(cpu|memory|ephemeral-storage|hugepages-.+|.+/.+)$" $name)) -}}
+{{- fail (printf "relay.resources.%s: a container has no resource %s, only such as cpu and memory" $kind $name) -}}
+{{- end -}}
 {{- $q := toString $v -}}
-{{- if not (regexMatch `^([0-9]+\.?[0-9]*|\.[0-9]+)([eE][-+]?[0-9]+|[numk]|[KMGTPE]i|[MGTPE])?$` $q) -}}
+{{- if not (regexMatch `^\+?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][-+]?[0-9]+|[numk]|[KMGTPE]i|[MGTPE])?$` $q) -}}
 {{- fail (printf "relay.resources.%s.%s must be a quantity such as 500m or 128Mi, not %q" $kind $name $q) -}}
 {{- end -}}
 {{- $unit := regexFind "([numkMGTPE]|[KMGTPE]i)$" $q -}}

@@ -189,6 +189,8 @@ func TestInstallGuards(t *testing.T) {
 		{append(relays, "--set", "relay.resources=1"), "relay.resources takes only requests and limits, not 1"},
 		{append(relays, "--set", "relay.resources.request.cpu=1"), `relay.resources takes only requests and limits, not {"request":{"cpu":1},"requests":`},
 		{append(relays, "--set", "relay.resources.limits=1"), "relay.resources.limits must name resources, not 1"},
+		{append(relays, "--set", "relay.resources.requests.mem=1Gi"), "relay.resources.requests: a container has no resource mem, only such as cpu and memory"},
+		{append(relays, "--set", "relay.resources.requests.swap=1Gi"), "relay.resources.requests: a container has no resource swap, only such as cpu and memory"},
 		{append(relays, "--set", "relay.resources.requests.memory=128MB"), `relay.resources.requests.memory must be a quantity such as 500m or 128Mi, not "128MB"`},
 		{append(relays, "--set", "relay.resources.requests.cpu=-1"), `relay.resources.requests.cpu must be a quantity such as 500m or 128Mi, not "-1"`},
 		{append(relays, "--set", "relay.resources.limits.cpu=50m,relay.resources.limits.memory=64Mi"), "relay.resources: requests.cpu 100m is above limits.cpu 50m"},
@@ -209,8 +211,8 @@ func TestInstallGuards(t *testing.T) {
 			t.Errorf("render %q: %v, want %q", c.args, err, c.want)
 		}
 	}
-	// Limits equal to the default requests, written another way.
-	mustRender(t, append(relays, "--set-json", `relay.resources.limits={"cpu":0.1,"memory":"0.125Gi"}`,
+	// Limits equal to the default requests, written another way, and those of other resources.
+	mustRender(t, append(relays, "--set-json", `relay.resources.limits={"cpu":"+100m","memory":"0.125Gi","ephemeral-storage":"1Gi","swap":"1Gi","hugepages-2Mi":"4Mi","example.com/nic":1}`,
 		"--set-json", `relay.tolerations=[{"operator":"Exists"},{"key":"media","operator":"Equal","value":"true","effect":"NoExecute","tolerationSeconds":1000000}]`)...)
 	// A null is a field that is not set.
 	mustRender(t, append(relays, "--set-json", `relay.tolerations=[{"key":"media","operator":null,"value":null,"effect":null,"tolerationSeconds":null}]`)...)
