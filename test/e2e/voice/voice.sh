@@ -47,8 +47,8 @@
 # caller's interface, host.tsv the host's load each second. A caller or a
 # gateway that fails is noted in steps.txt, and the run goes on and fails at
 # its end. A caller fails with fewer than 30 packets of the reply to its
-# first interruption. If the first call fails, the run ends there.
-# CONTAINER_RUNTIME must be podman.
+# first interruption, and with audio other than the gateway's replies. If the
+# first call fails, the run ends there. CONTAINER_RUNTIME must be podman.
 
 set -o errexit -o nounset -o pipefail
 

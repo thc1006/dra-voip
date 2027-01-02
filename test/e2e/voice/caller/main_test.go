@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"cmp"
 	"context"
 	"math/rand/v2"
 	"net"
@@ -32,7 +33,7 @@ func reply(start, n int) []got {
 	packets := make([]got, n)
 	for i := range packets {
 		packets[i] = got{At: int64(time.Duration(start+20*i) * time.Millisecond), Marker: i == 0,
-			SSRC: 1, Seq: uint16(start/20 + i), TS: uint32(8*start + 160*i)}
+			Tone: "660", SSRC: 1, Seq: uint16(start/20 + i), TS: uint32(8*start + 160*i)}
 	}
 	return packets
 }
@@ -49,6 +50,11 @@ func interruption(start int, ssrc uint32) []sent {
 
 func TestJudge(t *testing.T) {
 	short := append(reply(0, 6), reply(320, 30)...) // to 900 ms
+	even, fallback, noise := slices.Clone(short), slices.Clone(short), slices.Clone(short)
+	for i := range even[6:] {
+		even[6+i].Tone = "880"
+	}
+	fallback[2].Tone, noise[35].Tone = "440", "other"
 	otherSSRC, repeated := reply(920, 50), reply(920, 50)
 	for i := range repeated {
 		otherSSRC[i].SSRC++
@@ -64,6 +70,11 @@ func TestJudge(t *testing.T) {
 		ok   bool
 	}{
 		{"two replies", &caller{}, short, 1050, true},
+		{"replies of two tones", &caller{}, even, 1050, true},
+		{"the gateway's fallback", &caller{}, fallback, 1050, false},
+		{"no tone of the gateway", &caller{}, noise, 1050, false},
+		{"a packet from elsewhere", &caller{rep: report{Strangers: 1}}, short, 1050, false},
+		{"another answer to the BYE", &caller{rep: report{ByeReply: "481 Call/Transaction Does Not Exist"}}, short, 1050, false},
 		{"no sound", &caller{}, nil, 8000, false},
 		{"one reply", &caller{}, reply(0, 36), 8000, false},
 		{"second reply cut short", &caller{}, short[:35], 8000, false},
@@ -78,7 +89,7 @@ func TestJudge(t *testing.T) {
 		{"no sound without its relay", &caller{length: time.Minute, lost: true}, nil, 60000, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tc.c.rep.Sent = interruption(110, 7)
+			tc.c.rep.Sent, tc.c.rep.ByeReply = interruption(110, 7), cmp.Or(tc.c.rep.ByeReply, "200 OK")
 			tc.c.rep.Got, tc.c.rep.Bye = tc.got, int64(time.Duration(tc.bye)*time.Millisecond)
 			if err := tc.c.judge(); (err == nil) != tc.ok {
 				t.Errorf("judge() = %v, want ok %v", err, tc.ok)
@@ -130,7 +141,7 @@ func TestSecondReply(t *testing.T) {
 		{"interruption from two SSRCs", otherSource, join(first, second), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := caller{rep: report{Sent: tc.sent, Got: tc.got}}
+			c := caller{rep: report{Sent: tc.sent, Got: tc.got, ByeReply: "200 OK"}}
 			if err := c.judge(); (err == nil) != tc.ok {
 				t.Errorf("judge() = %v, want ok %v", err, tc.ok)
 			}
@@ -163,7 +174,7 @@ func TestOtherSSRC(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := caller{length: tc.length, reseed: true, rep: report{Barges: []barge{{Due: 110e6}, {Due: tc.due}},
-				Sent: append(interruption(110, 7), tc.sent...), Got: tc.got, Bye: tc.bye}}
+				Sent: append(interruption(110, 7), tc.sent...), Got: tc.got, Bye: tc.bye, ByeReply: "200 OK"}}
 			if err := c.judge(); (err == nil) != tc.ok {
 				t.Errorf("judge() = %v, want ok %v", err, tc.ok)
 			}
