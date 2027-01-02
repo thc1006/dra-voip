@@ -334,20 +334,6 @@ func startTime(dir string) (time.Time, error) {
 	return time.Now().Add(time.Duration(ticks)*10*time.Millisecond - time.Duration(up.Nano())), nil
 }
 
-// flagValues returns the values of flag in args, as --flag=value or as two
-// arguments.
-func flagValues(args []string, flag string) []string {
-	var vs []string
-	for i, a := range args {
-		if v, ok := strings.CutPrefix(a, flag+"="); ok {
-			vs = append(vs, v)
-		} else if a == flag && i+1 < len(args) {
-			vs = append(vs, args[i+1])
-		}
-	}
-	return vs
-}
-
 // enforceDefault returns defaults.enforce of the PodSecurity plugin in the
 // AdmissionConfiguration config, a file under root. The plugin's own
 // configuration is in config or in the file it names. kube-apiserver reads

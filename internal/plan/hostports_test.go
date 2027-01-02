@@ -39,20 +39,22 @@ import (
 
 func TestNodePortRange(t *testing.T) {
 	for _, tc := range []struct {
-		args []string // each Pod's flag, "" for none
+		args []string // each Pod's flags, "" for none
 		want string
 	}{
 		{nil, "no kube-apiserver Pod"},
 		{[]string{""}, "{30000 32767}"},
 		{[]string{"--service-node-port-range=31000-31999"}, "{31000 31999}"},
 		{[]string{"--service-node-port-range=31000+100"}, "{31000 31100}"},
+		{[]string{"--service-node-port-range 20000-22000"}, "{20000 22000}"},
+		{[]string{"--service-node-port-range=31000-31999 --service-node-port-range=20000-22000"}, "{20000 22000}"},
 		{[]string{"--service-node-port-range=65535+1"}, `bad port range "65535+1"`},
 		{[]string{"--service-node-port-range=31999-31000"}, `bad port range "31999-31000"`},
 		{[]string{"--service-node-port-range=31000-31999", ""}, "disagree"},
 	} {
 		kc := fake.NewClientset()
 		for i, a := range tc.args {
-			if _, err := kc.CoreV1().Pods("kube-system").Create(t.Context(), apiserver(fmt.Sprint("kube-apiserver-", i), a), metav1.CreateOptions{}); err != nil {
+			if _, err := kc.CoreV1().Pods("kube-system").Create(t.Context(), apiserver(fmt.Sprint("kube-apiserver-", i), strings.Fields(a)...), metav1.CreateOptions{}); err != nil {
 				t.Fatal(err)
 			}
 		}

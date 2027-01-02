@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -147,12 +148,13 @@ func nodePortRange(ctx context.Context, kc kubernetes.Interface) (*endpoint.Port
 	for _, p := range pods.Items {
 		r := endpoint.DefaultNodePortRange
 		for _, c := range p.Spec.Containers {
-			for _, a := range append(c.Command, c.Args...) {
-				if v, ok := strings.CutPrefix(a, "--service-node-port-range="); ok {
-					if r, err = endpoint.ParsePortRange(v); err != nil {
-						return nil, fmt.Errorf("%s: --service-node-port-range: %w", p.Name, err)
-					}
-				}
+			vs := flagValues(slices.Concat(c.Command, c.Args), "--service-node-port-range")
+			if len(vs) == 0 {
+				continue
+			}
+			// kube-apiserver takes the last one.
+			if r, err = endpoint.ParsePortRange(vs[len(vs)-1]); err != nil {
+				return nil, fmt.Errorf("%s: --service-node-port-range: %w", p.Name, err)
 			}
 		}
 		if got != nil && *got != r {
@@ -161,6 +163,20 @@ func nodePortRange(ctx context.Context, kc kubernetes.Interface) (*endpoint.Port
 		got = &r
 	}
 	return got, nil
+}
+
+// flagValues returns the values of flag in args, as --flag=value or as two
+// arguments.
+func flagValues(args []string, flag string) []string {
+	var vs []string
+	for i, a := range args {
+		if v, ok := strings.CutPrefix(a, flag+"="); ok {
+			vs = append(vs, v)
+		} else if a == flag && i+1 < len(args) {
+			vs = append(vs, args[i+1])
+		}
+	}
+	return vs
 }
 
 // checkPorts checks the node's host ranges against its own listeners and
