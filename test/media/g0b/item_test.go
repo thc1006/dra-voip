@@ -296,6 +296,10 @@ func TestUARunsNAT(t *testing.T) {
 			t.Errorf("ua-a's arguments %q lack %s", caller.Args, a)
 		}
 	}
+	long, short := fmt.Sprintf("--duration=%d", int(m01.Duration.Seconds())+10), fmt.Sprintf("--duration=%d", int(m01.Duration.Seconds()))
+	if !slices.Contains(caller.Args, long) || !slices.Contains(callee.Args, short) {
+		t.Errorf("ua-a's arguments %q, ua-b's %q; want %s and %s, so that ua-b hangs up", caller.Args, callee.Args, long, short)
+	}
 	if _, err := runM01(t.Context(), &fakeOps{t: t}, testDeps(t, newLabFake(t)), RunContext{RunID: testRunID, Dir: t.TempDir(), Item: it}, m01); err == nil || !strings.Contains(err.Error(), "only on the G2 path") {
 		t.Errorf("a run off the G2 path: %v, want it refused", err)
 	}

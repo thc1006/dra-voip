@@ -47,7 +47,8 @@ type Call struct {
 	Duration       time.Duration
 }
 
-// calleeExtra keeps the callee up longer, so the caller always sends the BYE.
+// calleeExtra keeps the callee up longer, so the caller sends the BYE. In the
+// lab behind a NAT it keeps the caller up, and the callee sends it.
 const calleeExtra = 10 * time.Second
 
 func (c Call) check(t topology.Topology) (caller, callee topology.UA, err error) {

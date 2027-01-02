@@ -129,6 +129,31 @@ func TestWaitCallEndBye(t *testing.T) {
 	}
 }
 
+// The callee hangs up: the call ends with the caller's 200 to that BYE, or
+// with the one to its own if the callee's does not reach it.
+func TestWaitCalleeBye(t *testing.T) {
+	p := newPcapFile(t)
+	p.udp(sipA, sipKam, sipMsg("INVITE sip:ua-b@10.77.10.22 SIP/2.0", "1 INVITE", "c1", "ua-a", "v=0\r\n"))
+	p.udp(sipKam, sipA, sipMsg("SIP/2.0 200 OK", "1 INVITE", "c1", "ua-a", "v=0\r\n"))
+	p.udp(sipKam, sipA, sipMsg("BYE sip:ua-a@10.77.10.21 SIP/2.0", "7 BYE", "c1", "ua-b", ""))
+	p.udp(sipA, sipKam, sipMsg("SIP/2.0 481 Call/Transaction Does Not Exist", "7 BYE", "c1", "ua-b", ""))
+	_, err := WaitCalleeBye(t.Context(), p.path, sipA, nil, 300*time.Millisecond)
+	wantErr(t, err, "no 200 for the BYE")
+	p.udp(sipA, sipKam, sipMsg("SIP/2.0 200 OK", "7 BYE", "c1", "ua-b", ""))
+	if end, err := WaitCalleeBye(t.Context(), p.path, sipA, nil, 5*time.Second); err != nil || !end.Equal(p.at) {
+		t.Errorf("WaitCalleeBye = %v, %v; want %v", end, err, p.at)
+	}
+	_, err = WaitCallEnd(t.Context(), p.path, sipA, nil, 300*time.Millisecond)
+	wantErr(t, err, "no 200 for the BYE")
+
+	p = newPcapFile(t)
+	p.call()
+	p.byeOK()
+	if end, err := WaitCalleeBye(t.Context(), p.path, sipA, nil, 5*time.Second); err != nil || !end.Equal(p.at) {
+		t.Errorf("WaitCalleeBye of the caller's own BYE = %v, %v; want %v", end, err, p.at)
+	}
+}
+
 func TestWaitCallEndThisBye(t *testing.T) {
 	p := newPcapFile(t)
 	inv, bye := "INVITE sip:ua-b@10.77.10.22 SIP/2.0", "BYE sip:ua-b@10.77.10.22 SIP/2.0"

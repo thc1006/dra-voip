@@ -184,7 +184,8 @@ func rewritten(out []capture.UDP) []capture.UDP {
 }
 
 // A caller whose NAT rewrites its SIP port is found at the port the NAT
-// gave it: for the end of its call and for Kamailio's pick.
+// gave it: for the end of its call, which the callee hangs up, and for
+// Kamailio's pick.
 func TestCallAtMappedPort(t *testing.T) {
 	top, dir := g2Topology(), natRunDir(t)
 	pcap := filepath.Join(dir, "capture", "bridge.pcap")
@@ -192,7 +193,14 @@ func TestCallAtMappedPort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pcaptest.WriteUDP(t, pcap, rewritten(out))
+	out = rewritten(out)
+	for i, u := range out {
+		// In the fixture it is ua-a that hangs up.
+		if ua, _ := top.UA("ua-a"); bytes.Contains(u.Payload, []byte(" BYE\r\n")) && (u.Src.Addr() == ua.IP || u.Dst.Addr() == ua.IP) {
+			out[i].Src, out[i].Dst = u.Dst, u.Src
+		}
+	}
+	pcaptest.WriteUDP(t, pcap, out)
 	n, _, err := n02.behind(top, "ua-a")
 	if err != nil {
 		t.Fatal(err)

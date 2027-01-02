@@ -23,6 +23,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
@@ -160,6 +161,8 @@ type setup struct {
 	timers    bool
 	srtp      []string
 	formalJB  bool
+	// calleeEnds says that the callee hangs up, not the caller.
+	calleeEnds bool
 }
 
 // relayArgs is relay r's command line on t in a run of su: relay-1 puts
@@ -244,7 +247,8 @@ func itemSetup(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 		return setup{}, nil
 	case it.behindNAT() && (it.Variant == string(g0a.NATModes[it.CaseID]) || it.dropsReturn()):
 		n, inner, err := it.behind(t, c.Caller)
-		return setup{nat: &n, inner: inner}, err
+		// Kamailio sends the callee's BYE on to the caller there.
+		return setup{nat: &n, inner: inner, calleeEnds: true}, err
 	case it.CaseID == "M15-P2" && it.Variant == "update":
 		return setup{timers: true, duration: timerCall}, nil
 	case it.overSRTP() && g0a.F05Kinds[it.Variant] != "":
@@ -524,6 +528,11 @@ func uaArgs(t topology.Topology, c g0a.Call, su setup) (caller, callee []string,
 	caller, callee = slices.Concat(su.srtp, caller), slices.Concat(su.srtp, callee)
 	if su.noAutoRec {
 		callee = slices.DeleteFunc(callee, func(a string) bool { return a == "--auto-rec" })
+	}
+	if su.calleeEnds {
+		length := func(a string) bool { return strings.HasPrefix(a, "--duration=") }
+		i, j := slices.IndexFunc(caller, length), slices.IndexFunc(callee, length)
+		caller[i], callee[j] = callee[j], caller[i]
 	}
 	if su.timers {
 		caller, callee = g0a.TimerArgs(caller), g0a.TimerArgs(callee)
