@@ -177,6 +177,37 @@ func TestAddBlockRelayEarlierMachine(t *testing.T) {
 	}
 }
 
+// add-block fails on a relay of a later incarnation than the last owner's, on
+// any node and also with no block missing, until the record is reenrolled.
+func TestAddBlockLaterRelay(t *testing.T) {
+	const uuidC = "11111111-2222-4333-8444-555555555555"
+	for node, uuid := range map[string]string{"worker-a": uuidA, "worker-b": uuidB, "worker-c": uuidC} {
+		for _, has := range []int{0, 4} { // blocks of the plan in the record before
+			out, f := labCluster(t)
+			delete(f.records, recB) // worker-b may own recA
+			planned, r := out.Records[0].Blocks, f.records[recA]
+			r.Blocks = slices.Clone(planned[:has])
+			r.Owners = []Owner{{MachineUUID: uuidB, NodeName: "worker-b", Incarnation: 1, Reason: "enroll"},
+				{MachineUUID: uuidA, NodeName: "worker-a", Incarnation: 2, Reason: "transfer", FencingRef: "t-1"}}
+			f.relays = []v1alpha1.RelayEpoch{{Spec: v1alpha1.RelayEpochSpec{Node: node, Block: planned[0].Name, Incarnation: 3}}}
+			want := "node " + node + " has a relay on block " + planned[0].Name + " at incarnation 3, later than the last owner's"
+			if _, err := AddBlock(t.Context(), f, nil, nil, out, recA); err == nil || !strings.Contains(err.Error(), want) || f.updates != 0 {
+				t.Errorf("%d blocks, before the reenroll: %v, %d updates; want nothing written and an error with %q", has, err, f.updates, want)
+			}
+			o := ReenrollOptions{Realm: r.Realm, LocalIP: r.LocalIP, Node: node, MachineUUID: uuid, Incarnation: 3, FencingRef: "t-2"}
+			f.system[node] = uuid
+			f.report(o)
+			if _, err := Reenroll(t.Context(), f, o); err != nil {
+				t.Fatal(err)
+			}
+			out.Records[0].NodeName = node
+			if added, err := AddBlock(t.Context(), f, nil, nil, out, recA); err != nil || len(added) != len(planned)-has {
+				t.Errorf("%d blocks, after the reenroll on %s: added %d, %v; want %d", has, node, len(added), err, len(planned)-has)
+			}
+		}
+	}
+}
+
 // After a restore, add-block puts back the blocks of a node's own relays once
 // the record has the owner that the node reports.
 func TestAddBlockAfterRestore(t *testing.T) {
