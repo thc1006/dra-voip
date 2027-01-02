@@ -321,7 +321,7 @@ func scanSockets(t *testing.T, unread bool) {
 				if err := tn.ScanSockets(context.Background()); err != nil && !unread || tn.block(t).State != c.want[0] {
 					t.Errorf("%s, unread %t, early scan: %v, block %s, want %s", c.name, unread, err, tn.block(t).State, c.want[0])
 				}
-				now = 1 + int64(5*time.Second)
+				now = 1 + int64(4900*time.Millisecond)
 			}
 			err := tn.ScanSockets(context.Background())
 			// Only the walk fails, and in round 1 it walks.
