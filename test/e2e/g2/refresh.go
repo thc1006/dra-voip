@@ -134,7 +134,7 @@ func failOrVoid(o g1.Observation) (fail, void error) {
 
 // callRefresh judges sessionRefresh from the bridge capture of r in call.
 func callRefresh(call string, r runjson.Run) g1.Observation {
-	hops, st, voids, err := bridgeHops(call, r)
+	hops, st, voids, err := bridgeHops(call, r, hopsOf)
 	if err != nil {
 		return g1.NewObservation(refresh, nil, []string{err.Error()})
 	}
