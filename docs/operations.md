@@ -1567,8 +1567,9 @@ to the same machine.*
 
    `node <node> has a relay on block <block> at incarnation <n>, later than the last owner's`
    means that the record still has an older owner: reenroll it as step 1 says, and run
-   `add-block` again. If the relay's machine is fenced, delete the RelayEpoch as cluster-admin
-   instead. *Not yet run from this guide.*
+   `add-block` again. If the relay's machine is fenced, or if the relay has ended and its node
+   no longer reports that incarnation, delete the RelayEpoch as cluster-admin instead. *Not yet
+   run from this guide.*
 
 Add a new block only once `add-block` has succeeded for every record.
 

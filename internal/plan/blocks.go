@@ -35,12 +35,12 @@ import (
 // the sets of the retired blocks that the record's status lists retired,
 // and fails if a block that is not retired collides or a relay runs on a
 // block that neither a record nor out has, or on one of the record's on a
-// node that never owned it. It adds none while such a relay runs, or one on
-// a missing block that the last owner did not start. It claims the ports of
-// every planned block before it writes one, and again after, when it also
-// looks for collisions and relays once more. It stops before a block that
-// has ports of a retired one it adds, which that one's node must first
-// report clean, and fails.
+// node that never owned it or at a later incarnation than the last owner's.
+// It adds none while such a relay runs, or one on a missing block that the
+// last owner did not start. It claims the ports of every planned block before
+// it writes one, and again after, when it also looks for collisions and
+// relays once more. It stops before a block that has ports of a retired one
+// it adds, which that one's node must first report clean, and fails.
 func AddBlock(ctx context.Context, c Client, sets Sets, claims *Claimer, out *Output, name string) ([]v1alpha1.BlockEntry, error) {
 	i := slices.IndexFunc(out.Records, func(r OutputRecord) bool { return r.Name == name })
 	if i < 0 {
@@ -154,28 +154,34 @@ func beforeReuse(r *Record, add []v1alpha1.BlockEntry) ([]v1alpha1.BlockEntry, s
 // notOwner is the error for a relay of who on a block of a record.
 const notOwner = "%s, which does not own the record, has a relay on its block %s: wait for its end, or fence its machine and delete the RelayEpoch"
 
-// neverOwner refuses a relay unless its node is or was an owner of r.
+// laterOwner is the error for a relay on a block of a record with an older owner.
+const laterOwner = "node %s has a relay on block %s at incarnation %d, later than the last owner's: reenroll the record first, or, if its machine is fenced, delete the RelayEpoch"
+
+// neverOwner refuses a relay unless its node is or was an owner of r, and one
+// of a later incarnation than the last owner's.
 func neverOwner(r *Record) func(v1alpha1.RelayEpochSpec) string {
+	last := r.Owners[len(r.Owners)-1]
 	return func(s v1alpha1.RelayEpochSpec) string {
-		if slices.ContainsFunc(r.Owners, func(o Owner) bool { return o.NodeName == s.Node }) {
-			return ""
+		if s.Incarnation > last.Incarnation {
+			return fmt.Sprintf(laterOwner, s.Node, s.Block, s.Incarnation)
 		}
-		return fmt.Sprintf(notOwner, "node "+s.Node, s.Block)
+		if !slices.ContainsFunc(r.Owners, func(o Owner) bool { return o.NodeName == s.Node }) {
+			return fmt.Sprintf(notOwner, "node "+s.Node, s.Block)
+		}
+		return ""
 	}
 }
 
-// notLastOwner refuses a relay unless its node is that of r's last owner. Then
-// it refuses one of a later incarnation, or of one at which another machine
-// owned r.
+// notLastOwner refuses a relay unless its node is that of r's last owner, and
+// one of a later incarnation, or of one at which another machine owned r.
 func notLastOwner(r *Record) func(v1alpha1.RelayEpochSpec) string {
 	last := r.Owners[len(r.Owners)-1]
 	return func(s v1alpha1.RelayEpochSpec) string {
+		if s.Incarnation > last.Incarnation {
+			return fmt.Sprintf(laterOwner, s.Node, s.Block, s.Incarnation)
+		}
 		if s.Node != last.NodeName {
 			return fmt.Sprintf(notOwner, "node "+s.Node, s.Block)
-		}
-		if s.Incarnation > last.Incarnation {
-			return fmt.Sprintf("node %s has a relay on block %s at incarnation %d, later than the last owner's: reenroll the record first, or, if its machine is fenced, delete the RelayEpoch",
-				s.Node, s.Block, s.Incarnation)
 		}
 		for _, o := range r.Owners {
 			if o.Incarnation == s.Incarnation && o.MachineUUID != last.MachineUUID {
