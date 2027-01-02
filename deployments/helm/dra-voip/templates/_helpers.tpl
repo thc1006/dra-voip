@@ -220,6 +220,16 @@ false
 {{- fail (printf "relay.tolerations: %s has no key, which needs operator Exists" (toJson .)) -}}
 {{- else if not (or (kindIs "invalid" .tolerationSeconds) (eq (default "" .effect) "NoExecute")) -}}
 {{- fail (printf "relay.tolerations: %s has tolerationSeconds, which needs effect NoExecute" (toJson .)) -}}
+{{- else if and .key (ne (include "dra-voip.isLabelKey" .key) "true") -}}
+{{- fail (printf "relay.tolerations: a taint cannot have the key %q" .key) -}}
+{{- end -}}
+{{- $value := default "" .value -}}
+{{- if has .operator (list "Lt" "Gt") -}}
+{{- if ne $value (int64 $value | toString) -}}
+{{- fail (printf "relay.tolerations: operator %s needs a whole number, not %q" .operator $value) -}}
+{{- end -}}
+{{- else if not (regexMatch `^([A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?)?$` $value) -}}
+{{- fail (printf "relay.tolerations: a taint cannot have the value %q" $value) -}}
 {{- end -}}
 {{- end -}}
 {{- toJson . -}}
