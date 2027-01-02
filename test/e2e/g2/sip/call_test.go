@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -103,14 +104,26 @@ func tcpdumpStderr(captured, received, kernel int) string {
 		"%d packets captured\n%d packets received by filter\n%d packets dropped by kernel\n", captured, received, kernel)
 }
 
+// recordings has a func() []int16 for each playfile.Spec.
+var recordings sync.Map
+
+// recorded returns what the peer records of play without the first three
+// packets. It is built once; the caller may change its copy.
+func recorded(play playfile.Spec) []int16 {
+	build, _ := recordings.LoadOrStore(play, sync.OnceValue(func() []int16 {
+		return playfile.Reference(playfile.Build(play))[480:]
+	}))
+	return slices.Clone(build.(func() []int16)())
+}
+
 // scripted sets the media of r's UAs: from t0, each sends its play file
 // of n seconds, and the other gets all but the first three packets 5 ms
 // later and records them.
 func scripted(r *Run, t0 time.Time, n int) {
 	r.A.Play = playfile.Spec{UA: "ua-a", Freq: 643, Amplitude: 8192, Seconds: n}
 	r.B.Play = playfile.Spec{UA: "ua-b", Freq: 1031, Amplitude: 8192, Seconds: n}
-	r.A.WAV = playfile.Reference(playfile.Build(r.B.Play))[480:]
-	r.B.WAV = playfile.Reference(playfile.Build(r.A.Play))[480:]
+	r.A.WAV = recorded(r.B.Play)
+	r.B.WAV = recorded(r.A.Play)
 	talked(r, t0, n)
 }
 
