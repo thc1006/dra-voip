@@ -416,35 +416,40 @@ func TestForwarded(t *testing.T) {
 	}
 }
 
-// With ua-b's own capture cut, the capture at the NAT still shows that the
-// relay sent none.
+// With ua-b's own capture cut, the one at the NAT still shows that
+// the relay sent none.
 func TestForwardedCutSender(t *testing.T) {
 	ep := func(s string) judge.Endpoint { return judge.Endpoint{RTP: netip.MustParseAddrPort(s)} }
 	l := judge.Legs{Caller: ep("10.77.1.21:4000"), Callee: ep("10.77.0.22:4000"),
 		RelayForCaller: ep("10.77.0.11:20000"), RelayForCallee: ep("10.77.0.11:20002")}
 	c, call := judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}, judge.Interval{From: t0, To: t0.Add(time.Second)}
-	at := func(ms int, src, dst judge.Endpoint, tone byte) capture.UDP {
-		return capture.UDP{At: t0.Add(time.Duration(ms) * time.Millisecond), Src: src.RTP, Dst: dst.RTP,
-			Payload: append([]byte{0x80, 0, 0, 1, 0, 0, 0, 160, 0, 0, 0, 7}, bytes.Repeat([]byte{tone}, 160)...)}
+	at := func(ms int, src, dst judge.Endpoint, payload []byte) capture.UDP {
+		return capture.UDP{At: t0.Add(time.Duration(ms) * time.Millisecond), Src: src.RTP, Dst: dst.RTP, Payload: payload}
 	}
-	known, sent := at(0, l.Caller, l.RelayForCaller, 1), at(100, l.Callee, l.RelayForCallee, 2)
+	pkt := func(seq, ts, tone byte) []byte {
+		return append([]byte{0x80, 0, 0, seq, 0, 0, 0, ts, 0, 0, 0, 7}, bytes.Repeat([]byte{tone}, 160)...)
+	}
+	b1, b2 := pkt(1, 80, 2), pkt(2, 160, 2)
+	sent := []capture.UDP{at(100, l.Callee, l.RelayForCallee, b1), at(300, l.Callee, l.RelayForCallee, b2)}
 	for _, tc := range []struct {
 		name string
-		tone byte // of the relay's packet to ua-a, 0 for none
+		on   [][]byte // what the relay sends ua-a 1 ms after each of ua-b's
 		cut  bool
 		want judge.Result
 	}{
-		{"ua-b's", 2, false, judge.Holds},
-		{"ua-a's", 1, false, judge.Fail},
-		{"ua-b's, cut", 2, true, judge.Void},
-		{"ua-a's, cut", 1, true, judge.Void},
-		{"none, cut", 0, true, judge.Fail},
+		{"ua-b's", [][]byte{b1, b2}, false, judge.Holds},
+		{"ua-a's", [][]byte{pkt(1, 80, 1), pkt(2, 160, 1)}, false, judge.Fail},
+		{"another sequence number", [][]byte{pkt(3, 80, 2), pkt(4, 160, 2)}, false, judge.Fail},
+		{"another timestamp", [][]byte{pkt(1, 90, 2), pkt(2, 170, 2)}, false, judge.Fail},
+		{"ua-b's, cut", [][]byte{b1, b2}, true, judge.Void},
+		{"ua-a's, cut", [][]byte{pkt(1, 80, 1), pkt(2, 160, 1)}, true, judge.Void},
+		{"none, cut", nil, true, judge.Fail},
 	} {
-		near := []capture.UDP{known}
-		if tc.tone > 0 {
-			near = append(near, at(101, l.RelayForCaller, l.Caller, tc.tone))
+		near := []capture.UDP{at(0, l.Caller, l.RelayForCaller, pkt(1, 80, 1))}
+		for i, b := range tc.on {
+			near = append(near, at(101+200*i, l.RelayForCaller, l.Caller, b))
 		}
-		nat, far := onePoint("tap-ua-1", near), onePoint("tap-ua-2", []capture.UDP{sent})
+		nat, far := onePoint("tap-ua-1", near), onePoint("tap-ua-2", sent)
 		s := sights{legs: map[string][]rtp.Leg{"tap-ua-1": nat.legs["tap-ua-1"], "tap-ua-2": far.legs["tap-ua-2"]},
 			hosts: map[string]string{NATHost: "tap-ua-1", "ua-b": "tap-ua-2"}}
 		hs := append(health(func(h *runjson.CaptureHealth) { h.Capture = "tap-ua-1" }),
