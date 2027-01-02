@@ -131,9 +131,15 @@ func auditCheck(args []string, stdout, stderr io.Writer) int {
 // allOK matches what labctl check prints when no check fails.
 var allOK = regexp.MustCompile(`^(ok .*\n)+$`)
 
+// sumLine is the line for b in name that g1.AppendSum writes.
+func sumLine(name string, b []byte) []byte {
+	return fmt.Appendf(nil, "%x  %s\n", sha256.Sum256(b), name)
+}
+
 // labAtEnd fails unless, after the attempt in dir, labctl revert printed
-// nothing and labctl check found no failure.
-func labAtEnd(dir string) error {
+// nothing and labctl check found no failure. It returns the line of
+// end-check.txt that SHA256SUMS has if both exited with 0.
+func labAtEnd(dir string) ([]byte, error) {
 	revert, err := os.ReadFile(filepath.Join(dir, "end-revert.txt"))
 	if err == nil && len(revert) > 0 {
 		err = fmt.Errorf("end-revert.txt is not empty, but %q", revert)
@@ -142,7 +148,7 @@ func labAtEnd(dir string) error {
 	if cerr == nil && !allOK.Match(check) {
 		cerr = errors.New("end-check.txt has a check that is not ok")
 	}
-	return errors.Join(err, cerr)
+	return sumLine("end-check.txt", check), errors.Join(err, cerr)
 }
 
 // auditAttempt composes the summaries of attempt n of c in dir again, c's
@@ -153,7 +159,8 @@ func auditAttempt(c g3.Case, series, n int, purpose runjson.Purpose, dir string)
 	if err != nil {
 		return nil, err
 	}
-	if err := labAtEnd(dir); err != nil {
+	check, err := labAtEnd(dir)
+	if err != nil {
 		return nil, err
 	}
 	b, err := os.ReadFile(filepath.Join(dir, "plan.json"))
@@ -205,7 +212,8 @@ func auditAttempt(c g3.Case, series, n int, purpose runjson.Purpose, dir string)
 	}
 	var sums []g1.Summary
 	for i, a := range attempts {
-		s, err := auditSummary(a, dirs[i])
+		s, err := auditSummary(a, dirs[i], check)
+		check = nil // only the first has it
 		sums, errs = append(sums, s), append(errs, err)
 	}
 	return sums, errors.Join(errs...)
@@ -220,8 +228,9 @@ func sameRun(a, b g1.VariantRun) bool {
 
 // auditSummary composes a's summary again from the runs in dir, each of
 // which has to have the judgment in its verdict.json, and the verdict
-// that follows from its observations.
-func auditSummary(a g1.Attempt, dir string) (g1.Summary, error) {
+// that follows from its observations. SHA256SUMS has to have the line of the
+// summary and then check.
+func auditSummary(a g1.Attempt, dir string, check []byte) (g1.Summary, error) {
 	var files []string
 	for _, v := range a.Variants {
 		var run g1.VariantRun
@@ -259,8 +268,8 @@ func auditSummary(a g1.Attempt, dir string) (g1.Summary, error) {
 		return s, fmt.Errorf("%s in %s is not the summary of its runs, which are %s %q", name, dir, s.Verdict, s.Reasons)
 	}
 	sums, err := os.ReadFile(filepath.Join(dir, "SHA256SUMS"))
-	if err == nil && !bytes.Equal(sums, fmt.Appendf(nil, "%x  %s\n", sha256.Sum256(got), name)) {
-		err = fmt.Errorf("SHA256SUMS in %s is not the one line of %s", dir, name)
+	if err == nil && !bytes.Equal(sums, append(sumLine(name, got), check...)) {
+		err = fmt.Errorf("SHA256SUMS in %s is not %q", dir, append(sumLine(name, got), check...))
 	}
 	return s, err
 }

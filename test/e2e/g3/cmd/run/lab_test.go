@@ -3712,20 +3712,25 @@ func TestKeepFailedRefused(t *testing.T) {
 	}
 }
 
-// An end whose revert and check fail says so, and keeps what labctl
-// printed.
+// An end whose revert or check fails says so, keeps what labctl printed and
+// leaves no hash of it.
 func TestLabEndFails(t *testing.T) {
-	state, dir := t.TempDir(), t.TempDir()
-	labfake.WriteFiles(t, map[string]string{
-		filepath.Join(state, "bin", "current", "labctl"): "#!/bin/sh\necho \"$1 failed\"\nexit 1\n",
-	})
-	err := (&labRun{state: state}).end(t.Context(), dir)
-	if err == nil || !strings.Contains(err.Error(), "labctl revert") || !strings.Contains(err.Error(), "labctl check") {
-		t.Errorf("end = %v, want the failures of revert and check", err)
-	}
-	for name, want := range map[string]string{"end-revert.txt": "revert failed\n", "end-check.txt": "check failed\n"} {
-		if b, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(b) != want {
-			t.Errorf("%s = %q (%v), want %q", name, b, err, want)
+	for _, passes := range []string{"neither", "revert", "check"} {
+		state, dir := t.TempDir(), t.TempDir()
+		labfake.WriteFiles(t, map[string]string{
+			filepath.Join(state, "bin", "current", "labctl"): "#!/bin/sh\necho \"$1 said\"\n[ \"$1\" = " + passes + " ]\n",
+		})
+		err := (&labRun{state: state}).end(t.Context(), dir)
+		for _, cmd := range []string{"revert", "check"} {
+			if err == nil || strings.Contains(err.Error(), "labctl "+cmd) == (cmd == passes) {
+				t.Errorf("end = %v with %s passing, want the failures of the others", err, passes)
+			}
+			if b, err := os.ReadFile(filepath.Join(dir, "end-"+cmd+".txt")); err != nil || string(b) != cmd+" said\n" {
+				t.Errorf("end-%s.txt = %q (%v), want what labctl said", cmd, b, err)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(dir, "SHA256SUMS")); err == nil {
+			t.Errorf("SHA256SUMS is there with %s passing", passes)
 		}
 	}
 }

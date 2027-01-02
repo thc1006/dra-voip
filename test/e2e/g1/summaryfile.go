@@ -105,8 +105,13 @@ func WriteSummary(dir string, a Attempt, files []string) (Summary, error) {
 	if err := labctl.CreateFile(filepath.Join(dir, name), b); err != nil {
 		return Summary{}, err
 	}
-	sum := fmt.Appendf(nil, "%x  %s\n", sha256.Sum256(b), name)
-	return s, appendFile(filepath.Join(dir, "SHA256SUMS"), sum)
+	return s, AppendSum(dir, name, b)
+}
+
+// AppendSum appends the hash of b, which dir/name holds, to dir/SHA256SUMS
+// in the format of sha256sum.
+func AppendSum(dir, name string, b []byte) error {
+	return appendFile(filepath.Join(dir, "SHA256SUMS"), fmt.Appendf(nil, "%x  %s\n", sha256.Sum256(b), name))
 }
 
 // appendTimings appends a table of s's timings, a row per variant, to the

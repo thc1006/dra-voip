@@ -565,9 +565,10 @@ func (l *labRun) finish(ctx context.Context, w io.Writer, dir string, failed boo
 var endLimit = 10 * time.Minute
 
 // end reverts the lab after the attempt and checks it for residue,
-// keeping labctl's output in the attempt's directory dir. A canceled ctx
-// stops neither, since the lab must not keep dra-voip; a SIGINT or
-// SIGTERM during the end, or endLimit, does. A kept lab stays.
+// keeping labctl's output in the attempt's directory dir. SHA256SUMS there
+// gets end-check.txt only when both exited with 0. A canceled ctx stops
+// neither, since the lab must not keep dra-voip; a SIGINT or SIGTERM during
+// the end, or endLimit, does. A kept lab stays.
 func (l *labRun) end(ctx context.Context, dir string) error {
 	ctx, stop := signal.NotifyContext(context.WithoutCancel(ctx), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -577,5 +578,14 @@ func (l *labRun) end(ctx context.Context, dir string) error {
 	if err := l.kept(); err != nil {
 		return err
 	}
-	return errors.Join(l.labctl(ctx, "revert", filepath.Join(dir, "end-revert.txt")), l.labctl(ctx, "check", filepath.Join(dir, "end-check.txt")))
+	check := filepath.Join(dir, "end-check.txt")
+	err := errors.Join(l.labctl(ctx, "revert", filepath.Join(dir, "end-revert.txt")), l.labctl(ctx, "check", check))
+	if err != nil || l.dry != nil {
+		return err
+	}
+	b, err := os.ReadFile(check)
+	if err != nil {
+		return err
+	}
+	return g1.AppendSum(dir, "end-check.txt", b)
 }
