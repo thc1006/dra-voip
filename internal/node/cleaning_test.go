@@ -82,12 +82,19 @@ func (tn *testNode) configDir() error {
 	return err
 }
 
-// The relay of a record that a transfer to this machine archived, also one
-// of an earlier process, is killed if it runs. Once it has ended, its
-// RelayEpoch is Ended and its config directory gone. A write without an
-// answer leaves that to the next round.
+// restartNode forgets the relays that the node watches and starts again.
+func (tn *testNode) restartNode(t *testing.T) error {
+	t.Helper()
+	tn.relays, tn.left = nil, nil
+	return errors.Join(tn.reconcileStart(t.Context(), tn.record()), tn.rewatch(t.Context()))
+}
+
+// The relay of a record that a transfer to this machine archived, in a
+// round or at a start, is killed if it runs, also by a later start. Once it
+// has ended, its RelayEpoch is Ended and its config directory gone. A write
+// without an answer leaves that to the next round.
 func TestWatchEpochsAfterTransfer(t *testing.T) {
-	for _, restarted := range []bool{false, true} {
+	for _, restarted := range []string{"never", "before", "after"} {
 		tn := newServedNode(t)
 		relay := sleeper(t)
 		tn.Caller = func(int, int, string) (proc.Identity, error) {
@@ -97,32 +104,34 @@ func TestWatchEpochsAfterTransfer(t *testing.T) {
 		name := tn.recorded(t, tn.started(t, &alive))
 		tn.dumps = nil
 		tn.transferHere()
-		reconcileNow := tn.reconcileRound
-		if restarted {
-			tn.relays = nil
-			reconcileNow = func(ctx context.Context) error { return tn.reconcileStart(ctx, tn.record()) }
+		var err error
+		if restarted != "before" {
+			err = tn.reconcileRound(t.Context())
 		}
-		if err := errors.Join(reconcileNow(t.Context()), tn.WatchEpochs(t.Context())); err != nil {
-			t.Fatalf("restarted %t: after the transfer: %v", restarted, err)
+		if restarted != "never" {
+			err = errors.Join(err, tn.restartNode(t))
+		}
+		if err := errors.Join(err, tn.WatchEpochs(t.Context())); err != nil {
+			t.Fatalf("restarted %s: after the transfer: %v", restarted, err)
 		}
 		checkKilled(t, relay)
 		alive = false
 		tn.res.late = true
 		if err := tn.WatchEpochs(t.Context()); !errors.Is(err, context.DeadlineExceeded) || len(tn.relays) != 1 {
-			t.Errorf("restarted %t: write without an answer: %v, %d relays watched; want it returned and 1", restarted, err, len(tn.relays))
+			t.Errorf("restarted %s: write without an answer: %v, %d relays watched; want it returned and 1", restarted, err, len(tn.relays))
 		}
 		if err := tn.WatchEpochs(t.Context()); err != nil || len(tn.relays) != 0 {
-			t.Errorf("restarted %t: %v, %d relays still watched", restarted, err, len(tn.relays))
+			t.Errorf("restarted %s: %v, %d relays still watched", restarted, err, len(tn.relays))
 		}
 		re, err := tn.res.Get(t.Context(), name)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if s := re.Status.Node; s.Phase != "Ended" || s.EndReason != "TransferInit" {
-			t.Errorf("restarted %t: RelayEpoch %s for %q, want Ended for TransferInit", restarted, s.Phase, s.EndReason)
+			t.Errorf("restarted %s: RelayEpoch %s for %q, want Ended for TransferInit", restarted, s.Phase, s.EndReason)
 		}
 		if err := tn.configDir(); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("restarted %t: config directory: %v", restarted, err)
+			t.Errorf("restarted %s: config directory: %v", restarted, err)
 		}
 	}
 }
@@ -147,6 +156,93 @@ func TestWatchEpochsAfterTransferKeepsEnd(t *testing.T) {
 	}
 	if s := re.Status.Node; s.Phase != "Ended" || s.EndReason != "RelayEnded" {
 		t.Errorf("RelayEpoch %s for %q, want Ended for RelayEnded", s.Phase, s.EndReason)
+	}
+}
+
+// The PID of an earlier boot's archived relay may be another process's by
+// now. That process is not read, and the RelayEpoch is Ended.
+func TestArchivedEpochOfEarlierBoot(t *testing.T) {
+	tn := newServedNode(t)
+	tn.Caller = func(int, int, string) (proc.Identity, error) {
+		return proc.Identity{PID: os.Getpid(), StartTicks: 7, BootID: testUID}, nil
+	}
+	alive := true
+	name := tn.recorded(t, tn.started(t, &alive))
+	tn.Alive = func(id proc.Identity) (bool, error) {
+		if id.PIDNamespace != 0 {
+			return false, errors.New("permission denied")
+		}
+		return false, nil
+	}
+	tn.dumps = nil
+	tn.reboot(t)
+	tn.transferHere()
+	if err := errors.Join(tn.restartNode(t), tn.WatchEpochs(t.Context())); err != nil {
+		t.Fatal(err)
+	}
+	if re, err := tn.res.Get(t.Context(), name); err != nil || re.Status.Node.Phase != "Ended" {
+		t.Errorf("phase %q, %v; want Ended", re.Status.Node.Phase, err)
+	}
+}
+
+// rewatch returns the error for an archived relay of this boot that cannot be
+// checked, and still watches the relay of the new record.
+func TestRewatchArchivedUnchecked(t *testing.T) {
+	tn := newServedNode(t)
+	tn.Caller = func(int, int, string) (proc.Identity, error) {
+		return proc.Identity{PID: os.Getpid(), StartTicks: 7, BootID: testUID}, nil
+	}
+	alive := true
+	tn.started(t, &alive)
+	tn.dumps = nil
+	tn.transferHere()
+	if err := tn.reconcileRound(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	current, block := ids.EpochID{9}, addBlockOf(t, tn, endpoint.BuildAuthority, 2)
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		e := state.Epoch{Block: block, ClaimUID: testUID, CallerPID: uint32(os.Getpid()), CallerStart: 8, BootID: testUID}
+		return errors.Join(tx.AddEpoch(testRecord, current, e),
+			tx.ChangeBlock(testRecord, block, func(b *state.BlockRecord) error { b.Epoch = current; return nil }))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unread := errors.New("stat not read")
+	tn.Alive = func(id proc.Identity) (bool, error) {
+		if id.StartTicks == 7 {
+			return false, unread
+		}
+		return true, nil
+	}
+	tn.relays = nil
+	if err := tn.rewatch(t.Context()); !errors.Is(err, unread) {
+		t.Errorf("rewatch: %v, want %v", err, unread)
+	}
+	if got := tn.relays[current].StartTicks; got != 8 {
+		t.Errorf("current relay watched with start time %d, want 8", got)
+	}
+}
+
+// A claim that the new record uses keeps its config directory when a later
+// start ends its archived epoch again.
+func TestArchivedEpochOfUsedClaim(t *testing.T) {
+	tn := newServedNode(t)
+	alive := false
+	tn.started(t, &alive)
+	tn.dumps = nil
+	tn.transferHere()
+	if err := errors.Join(tn.reconcileRound(t.Context()), tn.WatchEpochs(t.Context()), os.Mkdir(filepath.Join(tn.Claims, testUID), 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error { b.ClaimUID = testUID; return nil })
+	})
+	if err := errors.Join(err, tn.restartNode(t)); err != nil || len(tn.relays) != 1 {
+		t.Fatalf("restart: %v, %d relays watched; want 1", err, len(tn.relays))
+	}
+	if err := errors.Join(tn.WatchEpochs(t.Context()), tn.configDir()); err != nil || len(tn.relays) != 0 {
+		t.Errorf("%v, %d relays watched; want none and the config directory kept", err, len(tn.relays))
 	}
 }
 

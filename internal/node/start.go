@@ -974,11 +974,13 @@ func (n *Node) rebuild(ctx context.Context) error {
 // authorized and that has not ended (design L286): the epoch of its block
 // names the relay's PID, start time and boot, and withPIDNamespace adds
 // the relay's PID namespace for the socket scan, and the relay's socket
-// is served again. A relay of an earlier boot has ended.
+// is served again. A relay of an earlier boot has ended. The relays of
+// archived records come first, as a block's last one is of the new record.
 func (n *Node) rewatch(ctx context.Context) error {
 	relays, blockOf := map[ids.EpochID]proc.Identity{}, map[ids.EpochID]string{}
 	var claims []string
 	var ended []ids.EpochID
+	archErr := n.watchArchived()
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
 		blocks, err := tx.tx.Blocks(n.Record)
 		if err != nil {
@@ -1004,6 +1006,7 @@ func (n *Node) rewatch(ctx context.Context) error {
 		}
 		return nil
 	})
+	err = errors.Join(archErr, err)
 	for epoch, id := range relays {
 		id, nserr := n.withPIDNamespace(id)
 		err = errors.Join(err, nserr)

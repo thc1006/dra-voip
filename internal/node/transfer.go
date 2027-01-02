@@ -24,7 +24,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
@@ -44,7 +43,6 @@ func (n *Node) transfer(ctx context.Context, eo *v1alpha1.EndpointOwnership) err
 		return errors.Join(err, n.killHolders(ctx, eo, blocks))
 	}
 	inc := eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation
-	left := map[ids.EpochID]state.Epoch{}
 	err = n.Ledger.update(ctx, func(tx *ledgerTx) error {
 		g, ok, err := tx.gen()
 		switch {
@@ -55,17 +53,6 @@ func (n *Node) transfer(ctx context.Context, eo *v1alpha1.EndpointOwnership) err
 			// generations that were never written.
 			return tx.dropUnsynced()
 		case ok:
-			old, err := tx.tx.Blocks(n.Record)
-			if err != nil {
-				return err
-			}
-			for _, b := range old {
-				if e, ok, err := tx.tx.Epoch(n.Record, b.Epoch); err != nil {
-					return err
-				} else if ok {
-					left[b.Epoch] = e
-				}
-			}
 			if err := tx.tx.ArchiveRecord(n.Record); err != nil {
 				return err
 			}
@@ -93,15 +80,11 @@ func (n *Node) transfer(ctx context.Context, eo *v1alpha1.EndpointOwnership) err
 		}
 		return nil
 	})
+	if err == nil {
+		err = n.watchArchived()
+	}
 	if err != nil {
 		return errors.Join(err, n.killHolders(ctx, eo, blocks))
-	}
-	if n.left == nil {
-		n.left = map[ids.EpochID]state.Epoch{}
-	}
-	for epoch, e := range left {
-		n.left[epoch] = e
-		n.watch(e.Block, epoch, proc.Identity{PID: int(e.CallerPID), StartTicks: e.CallerStart, BootID: e.BootID})
 	}
 	err = n.isolate(ctx, eo, blocks, 7)
 	// A holder that could not be read is only warned about (design L438):
@@ -118,4 +101,22 @@ func (n *Node) transfer(ctx context.Context, eo *v1alpha1.EndpointOwnership) err
 		return err
 	}
 	return n.commitInit(ctx, in.TxnID)
+}
+
+// watchArchived watches the last relay of each block in the record's
+// archives, for WatchEpochs to end, after the transfer and at each start.
+// Nothing changes for one that an earlier process ended so.
+func (n *Node) watchArchived() error {
+	err := n.Ledger.view(func(tx *ledgerTx) (err error) { n.left, err = tx.tx.ArchivedEpochs(n.Record); return err })
+	for epoch, e := range n.left {
+		id := proc.Identity{PID: int(e.CallerPID), StartTicks: e.CallerStart, BootID: e.BootID}
+		// A relay of an earlier boot has ended.
+		if e.BootID == n.BootID {
+			var nserr error
+			id, nserr = n.withPIDNamespace(id)
+			err = errors.Join(err, nserr)
+		}
+		n.watch(e.Block, epoch, id)
+	}
+	return err
 }

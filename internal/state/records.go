@@ -212,9 +212,12 @@ type NamedBlock struct {
 
 // Blocks returns every block of record r in name order. A value that does
 // not open or decode fails the whole list.
-func (l *LocalTx) Blocks(r string) ([]NamedBlock, error) {
-	path := bs("rec", r, "blocks")
-	b := bucketAt(l.tx, path)
+func (l *LocalTx) Blocks(r string) ([]NamedBlock, error) { return blocksAt(l.tx, bs("rec", r)) }
+
+// blocksAt is Blocks for the record at rec, which may be archived.
+func blocksAt(tx *bolt.Tx, rec [][]byte) ([]NamedBlock, error) {
+	path := append(rec[:len(rec):len(rec)], []byte("blocks"))
+	b := bucketAt(tx, path)
 	if b == nil {
 		return nil, nil
 	}

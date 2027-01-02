@@ -239,15 +239,20 @@ func (n *Node) unwatch(epoch ids.EpochID, block string) {
 }
 
 // leftEnded is relayEnded for epoch e of a record that a transfer archived.
-// No block is the claim's any more, so its config directory goes, and the
-// epoch's RelayEpoch is Ended, for TransferInit unless e's end is recorded.
+// The claim's config directory goes unless the claim is used in the new
+// record, and the epoch's RelayEpoch is Ended, for TransferInit unless e's
+// end is recorded.
 func (n *Node) leftEnded(ctx context.Context, epoch ids.EpochID, e state.Epoch) error {
-	_, release, err := locks.Acquire(ctx, locks.PerUID, n.uidLock(e.ClaimUID), locks.PerUIDWait)
+	uctx, release, err := locks.Acquire(ctx, locks.PerUID, n.uidLock(e.ClaimUID), locks.PerUIDWait)
 	if err != nil {
 		return err
 	}
-	n.stopServing(e.ClaimUID)
-	err = files.RemoveConfigDir(n.Claims, e.ClaimUID)
+	free := false
+	err = n.Ledger.update(uctx, func(tx *ledgerTx) (err error) { free, err = tx.tx.DeleteGrantFiles(n.Record, e.ClaimUID); return err })
+	if err == nil && free {
+		n.stopServing(e.ClaimUID)
+		err = files.RemoveConfigDir(n.Claims, e.ClaimUID)
+	}
 	release()
 	if err != nil {
 		return err
