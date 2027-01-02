@@ -268,6 +268,37 @@ func TestResumeAfterRestore(t *testing.T) {
 	}
 }
 
+// kubelet prepares a claim again whose confirmed grant the record no longer
+// shows, as it went back to an older generation (row 14). The grant is
+// abandoned, the call is to be retried, and it writes no new intent.
+func TestPrepareOnOlderGeneration(t *testing.T) {
+	tn := newServedNode(t)
+	tn.api.lostCAS = 1
+	if _, err := tn.prepare(t); !errors.Is(err, reconcile.ErrUnknown) {
+		t.Fatalf("first Prepare: %v, want an unknown CAS outcome", err)
+	}
+	in := tn.confirmOpen(t)
+	eo := tn.record()
+	eo.Status.Generation, eo.Status.TxnID = 0, ids.TxnID{1}.String()
+	tn.restore(eo)
+	if _, _, _, d, err := tn.judge(t.Context()); d.Row != 14 || err != nil {
+		t.Fatalf("row %d, %v; want 14", d.Row, err)
+	}
+	if _, err := tn.prepare(t); !errors.Is(err, reconcile.ErrRetry) {
+		t.Errorf("Prepare: %v, want a retry", err)
+	}
+	err := tn.Ledger.update(t.Context(), func(tx *ledgerTx) error {
+		all, err := tx.Intents()
+		if len(all) != 1 || all[0].TxnID != in.TxnID || !all[0].Abandoned {
+			t.Errorf("intents %+v, want only the first grant, abandoned", all)
+		}
+		return err
+	})
+	if b := tn.block(t); err != nil || b.State != "Available" || b.ClaimUID != "" {
+		t.Errorf("%v, block %s held by %q; want Available without a claim", err, b.State, b.ClaimUID)
+	}
+}
+
 // kubelet prepares a claim again whose grant got no answer, after the record
 // changed. A grant that no longer commits is abandoned, its files are
 // removed, and its block stays Available.
