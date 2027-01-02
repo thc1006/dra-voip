@@ -835,7 +835,8 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 }
 
 // waitEnd waits for the end of call c, whose caller is behind n if it is
-// not nil: Kamailio then answers it at the port n gave it.
+// not nil: Kamailio then answers it at the port n gave it, and the callee
+// hangs up.
 func (o labOps) waitEnd(ctx context.Context, pcap string, n *nat.NAT, c g0a.Call, ended <-chan struct{}) (time.Time, error) {
 	t := o.d.Topology
 	caller, _ := t.UA(c.Caller)
@@ -846,6 +847,7 @@ func (o labOps) waitEnd(ctx context.Context, pcap string, n *nat.NAT, c g0a.Call
 		if at, err = g0a.WaitMapped(ctx, pcap, *n, ended, func(u capture.UDP) bool { return u.Dst == kamailio }); err != nil {
 			return time.Time{}, err
 		}
+		return g0a.WaitCalleeBye(ctx, pcap, at, ended, c.Duration+30*time.Second)
 	}
 	return g0a.WaitCallEnd(ctx, pcap, at, ended, c.Duration+30*time.Second)
 }

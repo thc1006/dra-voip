@@ -72,6 +72,16 @@ func follow(ctx context.Context, pcap string, ended <-chan struct{}, timeout tim
 // of ended, the capture's end, once the capture is read to its end. It
 // returns the capture time of the 200.
 func WaitCallEnd(ctx context.Context, pcap string, caller netip.AddrPort, ended <-chan struct{}, timeout time.Duration) (time.Time, error) {
+	return waitBye(ctx, pcap, caller, ended, timeout, false)
+}
+
+// WaitCalleeBye is WaitCallEnd of a call that the callee is to end: caller's
+// 200 to a BYE of its answered call ends the wait too.
+func WaitCalleeBye(ctx context.Context, pcap string, caller netip.AddrPort, ended <-chan struct{}, timeout time.Duration) (time.Time, error) {
+	return waitBye(ctx, pcap, caller, ended, timeout, true)
+}
+
+func waitBye(ctx context.Context, pcap string, caller netip.AddrPort, ended <-chan struct{}, timeout time.Duration, callee bool) (time.Time, error) {
 	var end time.Time
 	var rejected, challenged error
 	var callID string
@@ -97,6 +107,9 @@ func WaitCallEnd(ctx context.Context, pcap string, caller netip.AddrPort, ended 
 				inviteCSeq, challenged, retried = m.CSeqNum, nil, true
 			case sent && m.Method == "BYE":
 				byes[m.CSeqNum] = true
+			case callee && u.Src == caller && m.CSeqMethod == "BYE" && m.Status == 200:
+				end = u.At
+				return true
 			case u.Dst != caller || m.IsRequest:
 			case m.CSeqMethod == "BYE" && byes[m.CSeqNum] && m.Status == 200:
 				end = u.At
