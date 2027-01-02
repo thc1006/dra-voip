@@ -24,7 +24,8 @@
 # and its exit status:
 #
 #   sNN      VOICE_CALLS calls, 48 by default, with one interruption each
-#   pjsua    a call from pjsua, which hangs up after 5 s
+#   pjsua    a call from pjsua, which hangs up after 5 s and has to quit with
+#            status 0 and a recording of the gateway's reply
 #   ssrc     a call of 20 s, interrupted every 6 s, whose caller has another
 #            SSRC from the second interruption on, and has to hear nothing
 #            more, since the gateway takes only the first SSRC
@@ -76,6 +77,12 @@ end_run() {
 }
 
 note() { echo "$(date +%T) $*" | tee -a "$out/steps.txt"; }
+
+# flunk WHAT notes WHAT, and the run fails at its end.
+flunk() {
+  note "$1"
+  failed+=("$1")
+}
 
 sample() {
   local psi load _
@@ -146,6 +153,17 @@ single() {
   return "$rc"
 }
 
+# heard_reply WAV: of the gateway's reply, 30 frames of 660 Hz, the recording
+# WAV has at least 25 clean ones in one run, and no other tone. The jitter
+# buffer may blur the others. voice-receiver's report is kept beside WAV.
+heard_reply() {
+  local plan=${1%.wav}-plan.json report=${1%.wav}-report.json
+  jq -n --argjson size "$(stat -c %s "$1")" \
+    '{turns: [{start: 0, end: (($size - 44) / 2), expect: "odd", frames: 30}]}' >"$plan"
+  "$bins/voice-receiver" -plan "$plan" -wav "$1" >"$report" || true
+  jq -e '.turns[0] | .violations == null and .expected_frames >= 25' "$report"
+}
+
 pod_gone() { [[ -z $("${kubectl[@]}" get -n "$ns" pod "$1" --ignore-not-found -o name) ]]; }
 
 answered() { grep -q 'send$' "$out/calls/$1/sip.log" && grep -q '^ACK ' "$out/calls/$1/sip.log"; }
@@ -195,7 +213,7 @@ read -r low high < <(jq -r '[.items[].spec.blocks[]] |
 step "the binaries and the containers"
 trap end_run EXIT
 mkdir -p "$bins" "$out/calls" "$out/capture"
-(cd "$root" && CGO_ENABLED=0 go build -o "$bins/" ./test/e2e/voice/caller ./experimental/voice/cmd/voice-gateway ./experimental/voice/cmd/voice-worker)
+(cd "$root" && CGO_ENABLED=0 go build -o "$bins/" ./test/e2e/voice/caller ./experimental/voice/cmd/voice-{gateway,receiver,worker})
 "$bins/caller" -long-tone "$bins/long.wav"
 ua "${uas[0]}" 221 'exec sleep 7200'
 ua "${uas[1]}" 222 'exec /b/voice-worker -http 127.0.0.1:18642'
@@ -229,7 +247,12 @@ gateway pjsua || true
 pjsua_pid=$!
 sleep 9
 "$runtime" exec "${uas[0]}" timeout 5 sh -c 'echo q >/run/pjsua/stdin' || true
-timeout 20 tail --pid="$pjsua_pid" -f /dev/null || note "pjsua did not quit"
+if timeout 20 tail --pid="$pjsua_pid" -f /dev/null; then
+  wait "$pjsua_pid" || flunk "pjsua: exit status $?"
+  heard_reply "$out/calls/pjsua/rec.wav" >/dev/null || flunk "pjsua: no whole reply in rec.wav"
+else
+  flunk "pjsua did not quit"
+fi
 end_gateway pjsua
 
 step "a call whose gateway expects another relay"
