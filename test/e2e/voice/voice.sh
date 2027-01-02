@@ -168,8 +168,16 @@ pod_gone() { [[ -z $("${kubectl[@]}" get -n "$ns" pod "$1" --ignore-not-found -o
 
 answered() { grep -q 'send$' "$out/calls/$1/sip.log" && grep -q '^ACK ' "$out/calls/$1/sip.log"; }
 
+# through CALL RELAY: CALL's audio went to the block of relay RELAY.
+through() {
+  jq -e --arg block "$(claim "$ns" "$2" | jq -r '.status.allocation.devices.results[0].device')" --slurpfile call "$out/calls/$1/call.json" '
+    ($call[0].relay | split(":")) as [$ip, $port] | any(.items[].spec.blocks[]; .name == $block and .advertisedIP == $ip and
+      .mediaFirst <= ($port | tonumber) and ($port | tonumber) <= .mediaLast)' "$out/endpointownerships.json"
+}
+
 # replace CALL NUMBER OLD NEW [ARG...] deletes the Pod of relay OLD, with
-# kubectl's ARGs, in the long call CALL and starts relay NEW.
+# kubectl's ARGs, in the long call CALL and starts relay NEW, which has to be
+# a candidate before CALL ends and to carry the call CALL-after.
 replace() {
   local call=$1 number=$2 old=$3 new=$4 uid placed lost=()
   [[ $call != f* ]] || lost=(-lost-relay)
@@ -191,7 +199,7 @@ replace() {
   mark "$call-new-candidate"
   "${kubectl[@]}" get -n "$ns" pod "$old" -o json >"$out/calls/$call-old-pod.json" 2>/dev/null || true
   relay_epoch "$uid" >"$out/calls/$call-epoch-during.json" || true
-  kill -0 "$placed" 2>/dev/null || note "$call ended before $new was a candidate"
+  kill -0 "$placed" 2>/dev/null || flunk "$call ended before $new was a candidate"
   wait "$placed" || failed+=("$call: the caller failed")
   mark "$call-end"
   end_gateway "$call"
@@ -201,6 +209,7 @@ replace() {
   kill "${watcher[@]}" 2>/dev/null || true
   watcher=()
   single "$call-after" "$((number + 100))" || true
+  through "$call-after" "$new" >/dev/null || flunk "$call-after did not go through $new"
 }
 
 : >"$out/marks.tsv"
