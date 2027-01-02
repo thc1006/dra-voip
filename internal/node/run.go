@@ -743,8 +743,9 @@ func (pb *publication) prepared(ctx context.Context, n *Node, block string) erro
 }
 
 // taint publishes the last publication again, each block that is not
-// Available with the taint of its state, and one that blockFrozen names
-// Frozen. It takes no taint away: that needs a check of the record first.
+// Available with the taint of its state, and one that is Untrusted or that
+// blockFrozen names Frozen. It takes no taint away: that needs a check of
+// the record first.
 func (pb *publication) taint(ctx context.Context, n *Node) error {
 	pb.mu.Lock()
 	defer pb.mu.Unlock()
@@ -762,7 +763,7 @@ func (pb *publication) taint(ctx context.Context, n *Node) error {
 			switch {
 			case j >= 0 && blocks[j].State != "Available":
 				entries[i].State = blocks[j].State
-			case n.blockFrozen(e.Name):
+			case j >= 0 && blocks[j].Untrusted || n.blockFrozen(e.Name):
 				entries[i].Frozen = true
 			}
 		}

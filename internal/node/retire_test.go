@@ -22,6 +22,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -296,6 +297,27 @@ func TestRetireBlocksRetiredNoEvent(t *testing.T) {
 	}
 	if got := tn.nodeEvents(t, "BlockNotInRecord"); len(got) != 0 {
 		t.Errorf("BlockNotInRecord Events %q, want none", got)
+	}
+}
+
+// An Untrusted block that is still Available is published Frozen.
+func TestPublishUntrustedFrozen(t *testing.T) {
+	tn, pb, other, taints := publishAvailable(t)
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		return tx.ChangeBlock(testRecord, other, func(b *state.BlockRecord) error { b.Untrusted = true; return nil })
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := taintsPlugin{testBlock: "", other: "Frozen"}
+	if err := pb.taint(t.Context(), tn.Node); err != nil || !maps.Equal(taints, want) {
+		t.Errorf("published taints %v, %v; want %v", taints, err, want)
+	}
+	clear(taints)
+	pb.entries = nil
+	pb.republish(t, tn)
+	if !maps.Equal(taints, want) {
+		t.Errorf("published taints %v in full, want %v", taints, want)
 	}
 }
 
