@@ -74,13 +74,18 @@ case "$*" in
     while [[ $1 != -out ]]; do shift; done
     call=${2#/calls/}
     printf 'T send\nACK sip\n' >"$calls/$call/sip.log"
+    port=1010
     case $call in
+      d1-after) port=${DRAINED:-2010} ;;
+      f1-after) port=${KILLED:-3010} ;;
       other) echo "caller: the INVITE got 488 Not Acceptable Here" >&2 && exit 1 ;;
       ?1) # goes on until the next relay is a candidate
+        [[ $call != "${SHORT:-}" ]] || exit 0
         until grep -qx "$call-new-candidate" "$S/out/marks.tsv"; do sleep 1; done
         /bin/sleep 1
         ;;
     esac
+    echo "{\"relay\": \"192.0.2.11:$port\"}" >"$calls/$call/call.json"
     ;;
   *" pjsua-wrapper "*)
     echo recording >"$calls/pjsua/rec.wav"
@@ -124,4 +129,7 @@ fails pjsua-hangs "pjsua did not quit" PJSUA=hangs
 fails pjsua-few "pjsua: no whole reply in rec.wav" HEARD='{"expected_frames": 24}'
 fails pjsua-other "pjsua: no whole reply in rec.wav" HEARD='{"expected_frames": 27, "violations": ["another tone"]}'
 fails pjsua-unread "pjsua: no whole reply in rec.wav" HEARD=' '
+fails early "d1 ended before relay-2 was a candidate" VOICE_DRAINS=1 SHORT=d1
+fails drained "d1-after did not go through relay-2" VOICE_DRAINS=1 DRAINED=1010
+fails killed "f1-after did not go through relay-2" VOICE_KILLS=1 KILLED=3010
 echo "voice_test.sh: ok"
