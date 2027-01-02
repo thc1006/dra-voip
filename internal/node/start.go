@@ -338,6 +338,12 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 			return bad
 		}
 		if d.Row == 1 && untrusted(d) {
+			if d.Then != 3 {
+				// So that an initialization later finds the blocks marked.
+				if err := n.ensure(tx, eo); err != nil {
+					return err
+				}
+			}
 			// Row 3 ends the node, and the record may be another by the
 			// next round.
 			return n.markUntrusted(tx, eo)

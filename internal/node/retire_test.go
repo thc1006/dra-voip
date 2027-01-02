@@ -771,9 +771,8 @@ func TestStartRetiredAddressRows(t *testing.T) {
 			if got := tn.record(); got.ResourceVersion != before.ResourceVersion || !tn.frozen.Load() {
 				t.Errorf("record %+v, frozen %t; want %+v, frozen", got.Status, tn.frozen.Load(), before.Status)
 			}
-			held := row != 6 && row != 9
-			if b, ok := tn.stored(t, testBlock); ok != held || held && b.State != "Available" {
-				t.Errorf("block %q, stored %t; want it left as it was", b.State, ok)
+			if b, ok := tn.stored(t, testBlock); !ok || b.State != "Available" {
+				t.Errorf("block %q, stored %t; want it Available", b.State, ok)
 			}
 			err = waitKilled(relay)
 			if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGTERM {
@@ -783,12 +782,91 @@ func TestStartRetiredAddressRows(t *testing.T) {
 	}
 }
 
+// A block that a start marked Untrusted is not granted, and is Quarantined
+// once the record is initialized and its address is not retired.
+func TestStartRetiredAddressStateLost(t *testing.T) {
+	tn := newStartNode(t)
+	first := tn.record()
+	tn.toRow(t, 9)
+	tn.retireAddress()
+	if err := tn.reconcileStart(t.Context(), tn.record()); err != nil {
+		t.Fatal(err)
+	}
+	tn.restore(first)
+	if err := tn.reconcileStart(t.Context(), tn.record()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tn.prepare(t); err == nil || !strings.Contains(err.Error(), "not trusted") {
+		t.Errorf("Prepare = %v, want the block not trusted", err)
+	}
+	tn.round(t)
+	if b := tn.block(t); b.State != "Quarantined" {
+		t.Errorf("block %s, want Quarantined", b.State)
+	}
+}
+
+// Prepare refuses a claim that an earlier owner retired, also if the first
+// start as the new owner was on the record of a retired address.
+func TestStartRetiredAddressTransfer(t *testing.T) {
+	tn := newStartNode(t)
+	tn.transferHere()
+	eo := tn.record()
+	eo.Spec.Owners[0].MachineUUID, eo.Spec.Owners[0].RetiredClaimUIDs = testUID, []string{testUID}
+	eo.Status.Generation, eo.Status.WriterIncarnation = 3, 1
+	tn.Reconcile.Incarnation = 2
+	retired := eo.DeepCopy()
+	retired.Spec.Retired = true
+	for _, r := range []*v1alpha1.EndpointOwnership{retired, eo} {
+		tn.restore(r)
+		if err := tn.reconcileStart(t.Context(), tn.record()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if b := tn.block(t); b.State != "Quarantined" {
+		t.Errorf("block %s, want Quarantined", b.State)
+	}
+	if _, err := tn.prepare(t); err == nil || !strings.Contains(err.Error(), "retired") {
+		t.Errorf("Prepare = %v, want the claim retired", err)
+	}
+}
+
+// A local record that acked no generation takes the incarnation of the last
+// owner shown, and its blocks are Quarantined. Row 9, with a generation,
+// adds a conflict, which freezes the record.
+func TestStartRetiredAddressOlderOwner(t *testing.T) {
+	for _, gen := range []int64{0, 3} {
+		tn := newStartNode(t)
+		old := tn.record()
+		if old.Status.Generation = gen; gen > 0 {
+			old.Status.WriterIncarnation = 1
+		}
+		tn.restore(old)
+		tn.transferHere()
+		eo := tn.record()
+		eo.Spec.Retired = true
+		for _, r := range []*v1alpha1.EndpointOwnership{eo, old} {
+			tn.restore(r)
+			if err := tn.reconcileStart(t.Context(), tn.record()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		tn.round(t)
+		if g, err := tn.gen(t); err != nil || g.Incarnation != 1 || tn.frozen.Load() != (gen > 0) {
+			t.Errorf("generation %d: record %+v, %v, frozen %t; want incarnation 1, frozen %t", gen, g, err, tn.frozen.Load(), gen > 0)
+		}
+		if b := tn.block(t); b.State != "Quarantined" {
+			t.Errorf("generation %d: block %s, want Quarantined", gen, b.State)
+		}
+	}
+}
+
 // An open initialization of an earlier incarnation is abandoned when the
-// record takes a later one on row 9: a start or a round still runs the
-// transfer, and Prepare refuses the retired claim.
+// record takes a later one, on a retired address and on row 9: a start or a
+// round still runs the transfer, and Prepare refuses the retired claim.
 func TestOpenInitOfEarlierIncarnation(t *testing.T) {
-	for _, round := range []bool{false, true} {
-		t.Run(fmt.Sprintf("round %t", round), func(t *testing.T) {
+	for i := range 4 {
+		retired, round := i&1 != 0, i&2 != 0
+		t.Run(fmt.Sprintf("retired %t, round %t", retired, round), func(t *testing.T) {
 			tn := newStartNode(t)
 			if err := tn.Ledger.update(t.Context(), func(tx *ledgerTx) error {
 				b, err := specBlocks(tn.record())
@@ -814,10 +892,17 @@ func TestOpenInitOfEarlierIncarnation(t *testing.T) {
 			}
 
 			first := eo.DeepCopy()
-			first.Status.WriterIncarnation = 3
-			tn.restore(first)
-			if err := reconciled(); err != nil {
-				t.Fatal(err)
+			if first.Spec.Retired = retired; retired {
+				tn.restore(first)
+				if err := tn.reconcileStart(t.Context(), tn.record()); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				first.Status.WriterIncarnation = 3
+				tn.restore(first)
+				if err := reconciled(); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if open := tn.openIntents(t); len(open) != 0 {
 				t.Errorf("open intents %+v, want none", open)
@@ -902,6 +987,22 @@ func TestIsolationStoresOwnersRetired(t *testing.T) {
 		if err := tn.unused(t.Context(), uid); err == nil {
 			t.Errorf("retired claim %s counts as unused", uid)
 		}
+	}
+}
+
+// A start refuses a record whose last owner is another machine under this
+// node's name, and stores nothing of it.
+func TestStartRetiredAddressOtherMachine(t *testing.T) {
+	tn := newStartNode(t)
+	eo := tn.record()
+	eo.Spec.Retired, eo.Spec.Owners[0].MachineUUID = true, testUID
+	tn.restore(eo)
+	err := tn.reconcileStart(t.Context(), tn.record())
+	if refused, ok := errors.AsType[*RowError](err); !ok || refused.Row != 3 {
+		t.Errorf("start: %v, want it refused on row 3", err)
+	}
+	if b, ok := tn.stored(t, testBlock); ok {
+		t.Errorf("block stored %s, want none", b.State)
 	}
 }
 
