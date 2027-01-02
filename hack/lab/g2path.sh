@@ -51,7 +51,9 @@
 # variant and purpose are G0RUN_VARIANT's, or M01, none and check, and which
 # for M20 has the relay of each try of ua-a's call. Once it holds the lock
 # the lab is marked to revert, as it will hold the chart; at its end QUIET
-# goes if this run set it. DEMO_SEED must be a positive integer.
+# goes if this run set it. A formal run stops before the revert, with exit
+# status 1, unless STAGE matches its SHA256SUMS. DEMO_SEED must be a
+# positive integer.
 # G0RUN_VARIANT must not name M04, M10, M11, M16, M17, NG05 or NG11, which have
 # drivers and judges of their own, and is one line with -case, -variant and
 # -purpose once at most. When the relay does not end within 180 s, or its
@@ -181,6 +183,10 @@ finish() {
   [[ -n ${collected:-} ]] || evidence || true
 }
 
+if [[ $variant == *" -purpose formal "* ]] && ! stage_matches; then
+  log "the stage does not match its SHA256SUMS"
+  exit 1
+fi
 labctl=$state/bin/current/labctl
 log "revert"
 "$labctl" revert -state "$state" >"$out/revert.txt" 2>&1 || {

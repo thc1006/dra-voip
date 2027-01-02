@@ -42,11 +42,18 @@ lock_holders() {
     done || true
 }
 
+# stage_sums writes the stage's SHA256SUMS, as g2stage.sh does.
+stage_sums() {
+  (cd "$T/stage" && find . -type f ! -name SHA256SUMS -printf '%P\0' | sort -z | xargs -0r sha256sum >"$T/sums")
+  mv "$T/sums" "$T/stage/SHA256SUMS"
+}
+
 # g2path RUN [ARG...] runs g2path.sh with its stdin closed and puts its
 # exit status in rc. After an exit 75 it also runs lock_holders.
 g2path() {
   rc=0
   rm -f "$T/called" "$T/reads" "$T/drained"
+  [[ -n ${KEEP_SUMS:-} ]] || stage_sums
   # cat ends only after the script's stderr tee, which outlives the script.
   PATH=$T/bin:$PATH timeout -k 5 120 "$root/hack/lab/g2path.sh" "$@" 2>&1 </dev/null | cat >"$T/out" || rc=$?
   ((rc != 75)) || lock_holders >&2
@@ -412,6 +419,24 @@ SH
 chmod +x "$T/stage/bin/g0run"
 DEMO_SEED=11 g2path "$T/stage" "$T/m01"
 DEMO_SEED=12 G0RUN_VARIANT='-case M01 -purpose formal' g2path "$T/stage" "$T/variant"
+# A formal run on a stage that is not as SHA256SUMS lists it stops before
+# the revert; a check goes on.
+mkdir -p "$T/stage/chart/templates"
+for w in "images/x.oci.tar|images/x.oci.tar: FAILED" "images/y.oci.tar|images/y.oci.tar" \
+  "bin/new|bin/new" "new.json|new.json" "chart/templates/new.yaml|chart/templates/new.yaml" "|SHA256SUMS: No such file"; do
+  IFS='|' read -r f want <<<"$w"
+  stage_sums
+  if [[ -n $f ]]; then echo other >"$T/stage/$f"; else rm "$T/stage/SHA256SUMS"; fi
+  : >"$H/reverts"
+  KEEP_SUMS=1 DEMO_SEED=44 G0RUN_VARIANT='-case N01 -variant preserve -purpose formal' g2path "$T/stage" "$T/stage-formal${f##*/}"
+  if ((rc != 1)) || [[ -s $H/reverts ]] || ! grep -qF "$want" "$T/out" || ! grep -q 'the stage does not match its SHA256SUMS' "$T/stage-formal${f##*/}/steps.txt"; then
+    fail "formal, stage with another ${f:-SHA256SUMS}: exit $rc, $(tail -5 "$T/out")"
+  fi
+  [[ -z $f ]] || rm "$T/stage/$f"
+  : >"$T/stage/images/x.oci.tar"
+done
+KEEP_SUMS=1 DEMO_SEED=45 g2path "$T/stage" "$T/stage-check"
+((rc == 0)) || fail "a check of a stage without SHA256SUMS: exit $rc, $(tail -5 "$T/out")"
 # M20's stop-relay ended relay-1 in the call: no drain, no claim read
 # after the call, path judge -stopped, and OUT keeps the Pod and the
 # block's quarantine.
