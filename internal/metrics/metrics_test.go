@@ -19,6 +19,7 @@ package metrics
 import (
 	"bufio"
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/netip"
@@ -85,6 +86,18 @@ func TestServe(t *testing.T) {
 	}
 	if _, err := net.Dial("tcp", l.Addr().String()); err == nil {
 		t.Error("listener still open after Serve returned")
+	}
+}
+
+// A listener that fails ends Serve with its error.
+func TestServeListenerFails(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = l.Close()
+	if err := Serve(t.Context(), l, NewRegistry()); !errors.Is(err, net.ErrClosed) {
+		t.Errorf("Serve on a closed listener = %v, want net.ErrClosed", err)
 	}
 }
 
