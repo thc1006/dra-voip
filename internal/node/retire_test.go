@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -284,6 +285,75 @@ func TestRetireBlocksUnlisted(t *testing.T) {
 	if s, _ := tn.stored(t, other); tn.block(t).State != "Quarantined" || s.State != "Available" {
 		t.Errorf("blocks %s and %s, want Quarantined and Available", tn.block(t).State, s.State)
 	}
+}
+
+// RetireBlocks drops a noted block only once it compared the record's list,
+// as read after the note, with state.db.
+func TestRetireBlocksKeepsNoted(t *testing.T) {
+	setAcked := func(t *testing.T, tn *testNode, acked uint64) {
+		if err := tn.Ledger.Update(func(tx reconcile.Tx) error { return tx.SetGens(1, acked) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, retire := range map[string]func(t *testing.T, tn *testNode) error{
+		"noted again after the read": func(t *testing.T, tn *testNode) error {
+			tn.api.onGet = func() { tn.withhold(testBlock) }
+			return tn.RetireBlocks(t.Context())
+		},
+		"record not initialized": func(t *testing.T, tn *testNode) error {
+			setAcked(t, tn, 0)
+			defer setAcked(t, tn, 1)
+			return tn.RetireBlocks(t.Context())
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tn := newServedNode(t)
+			tn.withhold(testBlock)
+			if err := retire(t, tn); err != nil || !tn.blockFrozen(testBlock) {
+				t.Errorf("RetireBlocks: %v, block frozen %t; want it frozen", err, tn.blockFrozen(testBlock))
+			}
+			if err := tn.RetireBlocks(t.Context()); err != nil || tn.blockFrozen(testBlock) {
+				t.Errorf("next RetireBlocks: %v, block frozen %t; want it not frozen", err, tn.blockFrozen(testBlock))
+			}
+		})
+	}
+}
+
+// RetireBlocks keeps a block noted since its read next to the one that it
+// found itself.
+func TestRetireBlocksAddsToNoted(t *testing.T) {
+	tn, other := startTwo(t)
+	tn.unlist(other)
+	tn.api.onGet = func() { tn.withhold(testBlock) }
+	if err := tn.RetireBlocks(t.Context()); err != nil || !tn.blockFrozen(testBlock) || !tn.blockFrozen(other) {
+		t.Errorf("RetireBlocks: %v, noted %q; want both blocks", err, *tn.withheld.Load())
+	}
+}
+
+// Blocks noted at once are all kept, and one that the record does not list
+// stays noted while RetireBlocks runs next to other notes.
+func TestWithholdAtOnce(t *testing.T) {
+	tn, other := startTwo(t)
+	var wg sync.WaitGroup
+	const notes = 50
+	for i := range notes {
+		wg.Go(func() { tn.withhold(fmt.Sprint(i)) })
+	}
+	wg.Wait()
+	if got := *tn.withheld.Load(); len(got) != notes {
+		t.Errorf("noted %q, want %d blocks", got, notes)
+	}
+	tn.unlist(other)
+	tn.withhold(other)
+	for range notes {
+		wg.Go(func() { tn.withhold(testBlock) })
+		wg.Go(func() {
+			if err := tn.RetireBlocks(t.Context()); err != nil || !tn.blockFrozen(other) {
+				t.Errorf("RetireBlocks: %v, block frozen %t; want it frozen", err, tn.blockFrozen(other))
+			}
+		})
+	}
+	wg.Wait()
 }
 
 // An Available block is published Frozen while the record does not list

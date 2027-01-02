@@ -369,6 +369,7 @@ func (n *Node) grant(ctx context.Context, body reconcile.Body) error {
 	}
 	in, err := n.Reconcile.Relax(ctx, reconcile.Grant, body, func(eo *v1alpha1.EndpointOwnership) error {
 		if !listed(eo, body.Block) {
+			n.withhold(body.Block)
 			return fmt.Errorf("%w: %s: record %s does not list block %s", reconcile.ErrRetry, BlockNotAvailable, eo.Name, body.Block)
 		}
 		if retires(eo, body.Block) {
