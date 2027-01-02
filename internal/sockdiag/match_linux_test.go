@@ -19,6 +19,7 @@ package sockdiag
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"net"
 	"net/netip"
 	"slices"
@@ -134,12 +135,18 @@ func TestOccupiedSortsSockets(t *testing.T) {
 		sock(TCP, "127.0.0.1:30000", 0),
 		sock(TCP, "0.0.0.0:30001", 5),
 		sock(UDP, "127.0.0.1:30000", 6),
+		sock(TCP, "127.0.0.1:29989", 7),
 		sock(TCP, "127.0.0.1:30011", 8),
 		sock(TCP, "10.77.0.5:30000", 9),
+		sock(TCP, "[::1]:30000", 10),
 	}}
 	s := Occupied(d, loopback, TCP, 29990, 30010)
 	if !s.Complete || len(s.Orphan) != 1 || s.Orphan[0].Inode != 0 || len(s.Live) != 1 || s.Live[0].Inode != 5 {
 		t.Errorf("%+v", s)
+	}
+	// Every IPv4 address collides with 0.0.0.0.
+	if s := Occupied(d, netip.IPv4Unspecified(), TCP, 29990, 30010); !s.Complete || len(s.Orphan) != 1 || len(s.Live) != 2 {
+		t.Errorf("bind 0.0.0.0: %+v", s)
 	}
 	if s := Occupied(d, netip.MustParseAddr("2001:db8::1"), TCP, 29990, 30010); s.Complete {
 		t.Errorf("IPv6 bind: %+v", s)
@@ -238,13 +245,15 @@ func TestReaderOccupied(t *testing.T) {
 		name          string
 		every         bool
 		sockets, port int // port 0: one socket a port
+		orphans       bool
 		complete      bool
 		live          int
 	}{
-		{"fits", false, 8, 0, true, 8},
-		{"does not fit", true, 9, 0, true, 9},
-		{"does not fit, one is enough", false, 9, 0, false, 8},
-		{"one port does not fit", false, 9, 20005, true, 9},
+		{"fits", false, 8, 0, false, true, 8},
+		{"does not fit", true, 9, 0, false, true, 9},
+		{"does not fit, one is enough", false, 9, 0, false, false, 8},
+		{"orphans do not fit", false, 9, 0, true, true, 0},
+		{"one port does not fit", false, 9, 20005, false, true, 9},
 	} {
 		var all Dump
 		for i := range tc.sockets {
@@ -252,7 +261,11 @@ func TestReaderOccupied(t *testing.T) {
 			if tc.port != 0 {
 				port = uint16(tc.port)
 			}
-			all.Sockets = append(all.Sockets, Socket{Proto: UDP, Local: netip.AddrPortFrom(bind, port), Inode: uint64(i + 1)})
+			s := Socket{Proto: UDP, Local: netip.AddrPortFrom(bind, port), Inode: uint64(i + 1)}
+			if tc.orphans {
+				s.Inode = 0
+			}
+			all.Sockets = append(all.Sockets, s)
 		}
 		all.Complete = true
 		r := Reader{Every: tc.every,
@@ -275,8 +288,40 @@ func TestReaderOccupied(t *testing.T) {
 		if tc.port != 0 {
 			first, last = uint16(tc.port), uint16(tc.port)
 		}
-		if s, err := r.Occupied(t.Context(), bind, UDP, first, last); err != nil || s.Complete != tc.complete || len(s.Live) != tc.live {
+		s, err := r.Occupied(t.Context(), bind, UDP, first, last)
+		if err != nil || s.Complete != tc.complete || len(s.Live) != tc.live {
 			t.Errorf("%s: %d live, complete %t, %v; want %d, %t", tc.name, len(s.Live), s.Complete, err, tc.live, tc.complete)
+		}
+		if tc.orphans && len(s.Orphan) != tc.sockets {
+			t.Errorf("%s: %d orphans, want %d", tc.name, len(s.Orphan), tc.sockets)
+		}
+	}
+}
+
+// A dump that fails anywhere in the range fails the scan, and a full dump
+// that is not Complete leaves it incomplete.
+func TestReaderOccupiedFails(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		port uint16 // whose dump fails
+		all  error  // of the full dump
+		want error
+	}{
+		{"lower half", 20000, nil, unix.EIO},
+		{"upper half", 20001, nil, unix.EIO},
+		{"full dump", 0, unix.EIO, unix.EIO},
+		{"full dump incomplete", 0, nil, nil},
+	} {
+		r := Reader{
+			All: func(context.Context, Proto) (Dump, error) { return Dump{}, tc.all },
+			Ports: func(_ context.Context, _ Proto, _ netip.Addr, first, last uint16) (Dump, error) {
+				if first == last && first == tc.port {
+					return Dump{}, unix.EIO
+				}
+				return Dump{}, nil
+			}}
+		if s, err := r.Occupied(t.Context(), localIP, UDP, 20000, 20001); s.Complete || !errors.Is(err, tc.want) {
+			t.Errorf("%s: complete %t, %v; want an incomplete scan and %v", tc.name, s.Complete, err, tc.want)
 		}
 	}
 }
