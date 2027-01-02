@@ -22,7 +22,11 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -189,6 +193,59 @@ func TestMainAddBlock(t *testing.T) {
 	if rc := Main(with(args, 6, "none"), &stdout, &stderr); rc != 0 || len(c.updated) != 1 || len(sets) != 0 {
 		t.Errorf("-witness-source none: exit %d, %d updates, %d sets, stderr %s; want the blocks without sets",
 			rc, len(c.updated), len(sets), stderr.String())
+	}
+}
+
+// add-block reads the set of each of 101 blocks twice. Under client-go's
+// default limit of 5 requests a second that takes 39 s.
+func TestAddBlockBurst(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		var id int32
+		if _, err := fmt.Sscanf(path.Base(r.URL.Path), "set-%d", &id); err != nil {
+			_, _ = w.Write([]byte(`{"apiVersion":"dra.voip/v1alpha1","kind":"SetAuthorityList","items":[]}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(v1alpha1.SetAuthority{TypeMeta: metav1.TypeMeta{APIVersion: "dra.voip/v1alpha1", Kind: "SetAuthority"},
+			Spec: v1alpha1.SetAuthoritySpec{SetID: id, Member: fmt.Sprintf("udp:10.77.0.11:%d", 25000+id), Revision: 1}, Status: acked(1)})
+	}))
+	t.Cleanup(srv.Close)
+	d := t.TempDir()
+	in, out, kubeconfig := inventory(t, d), filepath.Join(d, "plan.json"), filepath.Join(d, "kubeconfig")
+	b, _ := read(t, in)
+	var inv map[string]any
+	if err := json.Unmarshal(b, &inv); err != nil {
+		t.Fatal(err)
+	}
+	var blocks []any
+	for i := range 101 {
+		e := maps.Clone(inv["blocks"].([]any)[0].(map[string]any))
+		e["mediaFirst"], e["mediaLast"], e["kamailioSetID"] = 20000+4*i, 20003+4*i, 1+i
+		e["gateIngress"] = map[string]any{"transport": "UDP", "bindIP": "10.77.0.11", "port": 25001 + i}
+		e["relayBackend"] = map[string]any{"transport": "TCP", "bindIP": "127.0.0.1", "port": 26001 + i}
+		blocks = append(blocks, e)
+	}
+	inv["blocks"] = blocks
+	b, err := json.Marshal(inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for p, s := range map[string]string{in: string(b), kubeconfig: "clusters: [{name: c, cluster: {server: '" + srv.URL + "'}}]\n" +
+		"contexts: [{name: c, context: {cluster: c}}]\ncurrent-context: c\n"} {
+		if err := os.WriteFile(p, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	connect(t, &fakeClient{created: []*plan.Record{{Name: "lab.10.77.0.11", Realm: "lab", LocalIP: "10.77.0.11", IPFamily: "IPv4",
+		Owners: []plan.Owner{{MachineUUID: machine, NodeName: "worker-a", Incarnation: 1, Reason: "enroll"}}}}})
+	var stdout, stderr bytes.Buffer
+	if rc := Main([]string{"plan", "-inventory", in, "-o", out}, &stdout, &stderr); rc != 0 {
+		t.Fatalf("plan: exit %d, stderr %s", rc, stderr.String())
+	}
+	start := time.Now()
+	rc := Main([]string{"add-block", "-plan", out, "-record", "lab.10.77.0.11", "-witness-source", "kamailio", "-kubeconfig", kubeconfig}, &stdout, &stderr)
+	if d := time.Since(start); rc != 0 || d > 10*time.Second {
+		t.Errorf("add-block of 101 blocks: exit %d after %v, want 0 within 10s; stderr %s", rc, d, stderr.String())
 	}
 }
 
