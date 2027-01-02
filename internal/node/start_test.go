@@ -1057,6 +1057,9 @@ func TestReconcileStartBelowRow4(t *testing.T) {
 			if gone := errors.Is(err, fs.ErrNotExist) && errors.Is(tn.configDir(), fs.ErrNotExist); gone != (tn.block(t).ClaimUID == "") {
 				t.Errorf("CDI spec %v, config directory %v; want both only while the claim holds the block", err, tn.configDir())
 			}
+			if n := tn.storedFiles(t); (n == 0) != (tn.block(t).ClaimUID == "") {
+				t.Errorf("%d stored files; want them only while the claim holds the block", n)
+			}
 		})
 	}
 }
