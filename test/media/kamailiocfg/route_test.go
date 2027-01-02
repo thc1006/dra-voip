@@ -1440,14 +1440,15 @@ func linesWith(log []byte, want []string) string {
 	return b.String()
 }
 
-// Each INVITE that the callee answers with 407 uses up a relay for its
-// Call-ID: with two relays the second INVITE reaches the callee, and the
-// third gets 503.
+// Each INVITE that the callee answers with 407 or 422 uses up a relay for
+// its Call-ID: with two relays the second INVITE reaches the callee, and
+// the third gets 503.
 func TestG2ChallengeUsesRelays(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startG2(t, b.sock(1)+b.sock(2))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1", 2: "1:1:claim-2:ep-2"})
 	callee, caller := newRawUA(t), newUA(t, "", "")
+	status := []string{"407 Proxy Authentication Required", "422 Session Interval Too Small"}
 	for i := 1; i <= 3; i++ {
 		inv := strings.NewReplacer("CSeq: 1 ", fmt.Sprintf("CSeq: %d ", i), "z9hG4bK-", fmt.Sprintf("z9hG4bK-%d-", i)).Replace(
 			inviteRequest(caller.addr, "challenge", "callee@"+callee.addr, offer))
@@ -1456,8 +1457,8 @@ func TestG2ChallengeUsesRelays(t *testing.T) {
 			caller.next(t, "SIP/2.0 503")
 			break
 		}
-		callee.reply(callee.next(t, "INVITE "), "407 Proxy Authentication Required", "")
-		caller.next(t, "SIP/2.0 407")
+		callee.reply(callee.next(t, "INVITE "), status[i-1], "")
+		caller.next(t, "SIP/2.0 "+status[i-1][:3])
 		caller.send(k, strings.NewReplacer("INVITE sip:", "ACK sip:", " INVITE\r\n", " ACK\r\n").Replace(inv))
 	}
 }
