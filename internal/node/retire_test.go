@@ -287,6 +287,18 @@ func TestRetireBlocksUnlisted(t *testing.T) {
 	}
 }
 
+// A block that the record retires gets no BlockNotInRecord Event.
+func TestRetireBlocksRetiredNoEvent(t *testing.T) {
+	tn := newServedNode(t)
+	tn.retireBlock(testBlock)
+	if err := tn.RetireBlocks(t.Context()); err != nil || tn.block(t).State != "Retired" {
+		t.Fatalf("RetireBlocks: %v, block %s; want Retired", err, tn.block(t).State)
+	}
+	if got := tn.nodeEvents(t, "BlockNotInRecord"); len(got) != 0 {
+		t.Errorf("BlockNotInRecord Events %q, want none", got)
+	}
+}
+
 // RetireBlocks drops a noted block only once it compared the record's list,
 // as read after the note, with state.db.
 func TestRetireBlocksKeepsNoted(t *testing.T) {

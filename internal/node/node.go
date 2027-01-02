@@ -119,7 +119,7 @@ type Node struct {
 	unread atomic.Bool
 	noCRD  atomic.Bool // the API server does not serve AddressPartitions
 
-	withheld atomic.Pointer[[]string] // blocks published Frozen while Available, as the record did not list them
+	withheld atomic.Pointer[[]string] // blocks published Frozen while Available, as the record did not offer them
 
 	drains map[ids.EpochID]v1alpha1.Drain // as each RelayEpoch asked when last read
 	asks   map[ids.EpochID]evidenceAsk    // for Kamailio's cleaning evidence, by epoch
