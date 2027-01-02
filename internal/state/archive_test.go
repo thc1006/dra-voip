@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -422,6 +423,32 @@ func TestArchiveRecord(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "archived already") {
 		t.Errorf("archiving twice: %v", err)
 	}
+}
+
+// Each archived block gives its last epoch, and one that never had a relay
+// gives none.
+func TestArchivedEpochs(t *testing.T) {
+	db := recordDB(t)
+	want := map[ids.EpochID]Epoch{testEpochID: testEpoch, {0xe1}: testEpoch}
+	localUpdate(t, db, func(tx *LocalTx) error {
+		for set, epoch := range map[string]ids.EpochID{"2": {0xe1}, "3": {}} {
+			b := testBlock
+			b.Def, b.Epoch = slices.Clone(testDef), epoch
+			b.Def[7] = "kamailioSetID=" + set
+			if err := tx.AddBlock(testRecord, b); err != nil {
+				return err
+			}
+		}
+		return errors.Join(tx.AddEpoch(testRecord, ids.EpochID{0xe1}, testEpoch), tx.AddEpoch(testRecord, ids.EpochID{0xe2}, testEpoch),
+			tx.ArchiveRecord(testRecord))
+	})
+	localUpdate(t, db, func(tx *LocalTx) error {
+		got, err := tx.ArchivedEpochs(testRecord)
+		if !maps.Equal(got, want) {
+			t.Errorf("archived epochs %v, want %v", got, want)
+		}
+		return err
+	})
 }
 
 // Bytes that fail their check are never resealed: a transfer over a bad
