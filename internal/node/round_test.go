@@ -603,3 +603,20 @@ func (tn *testNode) intents(t *testing.T) []reconcile.Intent {
 	}
 	return slices.DeleteFunc(all, func(in reconcile.Intent) bool { return in.Abandoned })
 }
+
+// A check of the record that began before another one froze the record does
+// not end that freeze. The next check does.
+func TestJudgeKeepsLaterFreeze(t *testing.T) {
+	tn := newServedNode(t)
+	tn.api.onGet = func() {
+		tn.api.getErrs = 1
+		if _, err := tn.isolateStale(t.Context()); err == nil {
+			t.Error("the second check read the record")
+		}
+	}
+	for i, want := range []bool{true, false} {
+		if err := tn.reconcileRound(t.Context()); err != nil || tn.frozen.Load() != want {
+			t.Errorf("round %d: %v, frozen %t; want %t", i+1, err, tn.frozen.Load(), want)
+		}
+	}
+}

@@ -112,7 +112,8 @@ type Node struct {
 	sockets map[string]string             // by block, the last scan's sockets as recorded; the round's own
 	swept   map[string]string             // by block, the holder CollectEpochs ran for; the round's own
 	old     map[ids.EventID]bool          // old events reported; the round's own
-	frozen  atomic.Bool                   // Available blocks publish Frozen; the start and judge set it
+	frozen  atomic.Bool                   // Available blocks publish Frozen; the start, freeze and judge set it
+	freezes int                           // times freeze ran
 	notMine atomic.Bool                   // another machine owned the record at the last reconcile (row 3); as frozen
 
 	ranges atomic.Pointer[map[string]v1alpha1.AddressPartitionSpec] // by advertised address, as last read

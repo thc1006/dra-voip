@@ -85,7 +85,16 @@ func (n *Node) reconcileRound(ctx context.Context) error {
 // the record nor isolates its blocks, and one that the record does not
 // offer is noted for it.
 func (n *Node) judge(ctx context.Context) (eo *v1alpha1.EndpointOwnership, e reconcile.External, l reconcile.Local, d reconcile.Decision, err error) {
-	defer func() { n.frozen.Store(err != nil || frozen(d) || isolation(d) != 0) }()
+	n.mu.Lock()
+	freezes := n.freezes
+	n.mu.Unlock()
+	defer func() {
+		if err != nil || frozen(d) || isolation(d) != 0 {
+			n.freeze()
+		} else {
+			n.unfreeze(freezes)
+		}
+	}()
 	gctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
 	eo, _, err = n.Reconcile.External.Get(gctx, n.Record)
 	cancel()
@@ -114,6 +123,25 @@ func (n *Node) judge(ctx context.Context) (eo *v1alpha1.EndpointOwnership, e rec
 	}
 	n.notMine.Store(d.Row == 3)
 	return eo, e, l, d, nil
+}
+
+// freeze has Available blocks published Frozen until a judge that starts
+// later finds the record settled.
+func (n *Node) freeze() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.freezes++
+	n.frozen.Store(true)
+}
+
+// unfreeze ends the freeze, unless freeze ran since it had run freezes
+// times.
+func (n *Node) unfreeze(freezes int) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.freezes == freezes {
+		n.frozen.Store(false)
+	}
 }
 
 // evaluate runs the reconcile table on state.db in tx and record e.
