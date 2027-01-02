@@ -166,6 +166,7 @@ kamailio:
   # exchange when the gate refuses it. RTPengine 26.0 refuses every
   # rollback: relay.rtpengineImage must be 26.3 for one to succeed. The
   # define also lowers the largest re-INVITE offer Kamailio takes by 5 bytes.
+  # With dtls it has no effect: a rejected re-INVITE gets the restore.
   rollback: false
   # g2.cfg's WITH_CODEC_CHANGE: a re-INVITE may change the call's audio
   # formats. Without it, Kamailio answers 488 to one that does. A new media

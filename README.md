@@ -204,10 +204,11 @@ one SHA-256 fingerprint, one `a=setup` and no SDES key, and a 2xx to it
 needs the same, with a setup of active or passive. The relay ends DTLS on
 each side with a certificate of its own, checks each user agent's
 certificate against its fingerprint, and offers the callee no SDES key. The
-bounds above are then 13 bytes lower. Upgrade every relay to a gate that
-takes `SDES-off` before you set it: an older gate refuses all calls then,
-RTP/AVP ones too. On the lab, M01's call over DTLS-SRTP and the `dtls`
-variants of M19 and NG15 have passed, all between two pjsuas
+bounds above are then 13 bytes lower. `kamailio.rollback` has no effect
+beside it: Kamailio restores the last offer and answer after a rejected
+re-INVITE. Upgrade every relay to a gate that takes `SDES-off` before you
+set it: an older gate refuses all calls then, RTP/AVP ones too. On the lab,
+M01's call over DTLS-SRTP has passed between two pjsuas
 ([G4 baseline](docs/baselines/g4.md)).
 
 The gate journals a DTLS-SRTP call as it does an RTP/AVP one. An offer, an
