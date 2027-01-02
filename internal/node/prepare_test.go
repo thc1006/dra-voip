@@ -289,6 +289,48 @@ func TestPreparePublishesOtherAvailable(t *testing.T) {
 	}
 }
 
+// publishTwo is startTwo after a round that published testBlock Available
+// and the other block Cooling, which is Available since.
+func publishTwo(t *testing.T) (*testNode, *publication, string, taintsPlugin) {
+	t.Helper()
+	tn, other := startTwo(t)
+	taints := taintsPlugin{}
+	pb, kube := publisher(t, tn, taints)
+	tn.publishTaints = func(ctx context.Context) error { return pb.taint(ctx, tn.Node) }
+	if err := tn.commitBlockState(t.Context(), other, to("Cooling")); err != nil {
+		t.Fatal(err)
+	}
+	if err := pb.publish(t.Context(), kube, tn.Node, tn.NodeName); err != nil {
+		t.Fatal(err)
+	}
+	if err := tn.commitBlockState(t.Context(), other, to("Available")); err != nil {
+		t.Fatal(err)
+	}
+	return tn, pb, other, taints
+}
+
+// A Prepare whose kubelet gives up while the grant commits fails with its
+// block published Prepared. The other block keeps its taint.
+func TestFailedPreparePublishesTaint(t *testing.T) {
+	tn, pb, other, taints := publishTwo(t)
+	tn.publishTainted = func(ctx context.Context, block string) error { return pb.prepared(ctx, tn.Node, block) }
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	boottime := tn.Boottime
+	tn.Boottime = func() int64 { cancel(); return boottime() }
+	c := testClaim(testUID)
+	res, err := tn.PrepareResourceClaims(ctx, []*resourceapi.ResourceClaim{c})
+	if err != nil || !errors.Is(res[c.UID].Err, context.Canceled) {
+		t.Fatalf("Prepare = %v, %v; want %v", res[c.UID].Err, err, context.Canceled)
+	}
+	if b := tn.block(t); b.State != "Prepared" || b.ClaimUID != testUID {
+		t.Errorf("block %s held by %q, want Prepared by %s", b.State, b.ClaimUID, testUID)
+	}
+	if want := (taintsPlugin{testBlock: "Prepared", other: "Cooling"}); !maps.Equal(taints, want) {
+		t.Errorf("published taints %v, want %v", taints, want)
+	}
+}
+
 // A Prepare that cannot check state.db against the record, or finds the
 // record to initialize after a transfer, publishes nothing and is retried.
 func TestPrepareUncheckedPublishesNothing(t *testing.T) {

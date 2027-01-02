@@ -22,6 +22,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"slices"
 	"time"
@@ -69,6 +70,9 @@ func (n *Node) PrepareResourceClaims(ctx context.Context, claims []*resourceapi.
 		start := time.Now()
 		dev, err := n.prepare(ctx, c)
 		observePrepare(start, err)
+		if err != nil {
+			n.taint(ctx)
+		}
 		result := map[string]any{"claim": c.UID}
 		if err != nil {
 			result["error"], result["retry"] = err.Error(), errors.Is(err, reconcile.ErrRetry)
@@ -83,6 +87,17 @@ func (n *Node) PrepareResourceClaims(ctx context.Context, claims []*resourceapi.
 		return nil, err
 	}
 	return out, nil
+}
+
+// taint publishes the taints of the blocks' new states at once, even for
+// a kubelet that gave up. The next round publishes what it could not.
+func (n *Node) taint(ctx context.Context) {
+	if n.publishTaints == nil {
+		return
+	}
+	if err := n.publishTaints(context.WithoutCancel(ctx)); err != nil {
+		slog.Info("taints not published, left to the next round", "err", err)
+	}
 }
 
 func (n *Node) prepare(ctx context.Context, c *resourceapi.ResourceClaim) (kubeletplugin.Device, error) {
