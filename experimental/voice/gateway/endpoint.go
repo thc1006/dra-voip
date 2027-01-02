@@ -245,8 +245,9 @@ func (c *call) ring(r request) error {
 	}
 	to, err := c.offer(r)
 	if err != nil {
-		// Without an answer the caller waits until the proxy gives up.
-		return sendUDP(c.SIP, sipua.Reply(r.Msg, "488 Not Acceptable Here", c.tag, "", "").Bytes(), c.Proxy)
+		// Without an answer the caller waits until the proxy gives up. The tag
+		// is another one than in a later answer, so that no late ACK fits that.
+		return sendUDP(c.SIP, sipua.Reply(r.Msg, "488 Not Acceptable Here", c.tag+"-refused", "", "").Bytes(), c.Proxy)
 	}
 	c.invite, c.out.to = r, to
 	if c.Ring == 0 {

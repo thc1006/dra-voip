@@ -282,19 +282,23 @@ func TestOtherMessages(t *testing.T) {
 }
 
 // TestRefuse has an INVITE come twice that the endpoint cannot take, and then
-// one that it can.
+// one that it can, whose answer gets a late ACK of the refusal first.
 func TestRefuse(t *testing.T) {
 	l := start(t, &Endpoint{Worker: voice.Trusted{}, Budget: limit, Audio: inject.PCMU(660, 8000, 5), Session: voice.Config{Live: true}})
 	bad := bytes.Replace(l.invite(), []byte("RTP/AVP 0"), []byte("RTP/AVP 8"), 1)
+	var refused string
 	for range 2 {
 		m, err := sipua.Parse(l.responds(bad, "488 "))
-		if err != nil || tag(m.Get("to")) == "" {
-			t.Fatalf("refusal %+v, %v, want a To tag", m, err)
+		if err != nil || tag(m.Get("to")) == "" || (refused != "" && m.Get("to") != refused) {
+			t.Fatalf("refusal %+v, %v, want the same To tag each time", m, err)
 		}
-		l.ack(m.Get("to"))
+		refused = m.Get("to")
+		l.ack(refused)
 	}
 	l.silent()
 	to := l.answer()
+	l.ack(refused)
+	l.silent()
 	l.ack(to)
 	l.reply(l.e.Audio)
 	l.bye(to)
