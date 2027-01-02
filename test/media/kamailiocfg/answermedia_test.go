@@ -28,9 +28,9 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
-// A 2xx has one m= line, for one port, as its offer has. For any other the
-// caller gets 500, the relay no answer, and the call's delete is recorded. A
-// re-INVITE's ends the call.
+// A 2xx has one m= line, for one port, and a CR only before an LF, as its
+// offer has. For any other the caller gets 500, the relay no answer, and the
+// call's delete is recorded. A re-INVITE's ends the call.
 func TestG2AnswerOneMedia(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startG2(t, b.sock(1))
@@ -42,6 +42,9 @@ func TestG2AnswerOneMedia(t *testing.T) {
 		"video":     answerSDP + "m=video 0 RTP/AVP 31\r\n",
 		"upper-m":   strings.Replace(answerSDP, "m=audio", "M=audio", 1),
 		"after-nul": answerSDP + "a=x\x00\r\n" + second,
+		"cr-inside": answerSDP + "a=x\ry\r\n",
+		"two-crs":   answerSDP + "a=x\r\r\n",
+		"cr-at-end": answerSDP + "a=x\r",
 		"two-ports": strings.Replace(answerSDP, "m=audio 50000", "m=audio 50000/2", 1),
 	}
 	u := newUA(t, "callee", answerSDP)
@@ -52,6 +55,17 @@ func TestG2AnswerOneMedia(t *testing.T) {
 	u.reSDP.Store(new(answers["two-audio"]))
 	if raw, m := c.send("INVITE", offer); m.Status != 500 {
 		t.Errorf("re-INVITE answered with two m= lines: got\n%s\nwant 500", raw)
+	}
+	u.next(t, "BYE")
+	recv(t, b.got, "offer of the re-INVITE")
+	u = newUA(t, "callee", answerSDP)
+	c = k.dial("line-ends", offer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	u.re.Store(200)
+	u.reSDP.Store(new(answers["cr-inside"]))
+	if raw, m := c.send("INVITE", offer); m.Status != 500 {
+		t.Errorf("re-INVITE answered with a CR in a line: got\n%s\nwant 500", raw)
 	}
 	u.next(t, "BYE")
 	for id, answer := range answers {
