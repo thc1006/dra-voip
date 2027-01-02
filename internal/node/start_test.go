@@ -1104,6 +1104,31 @@ func TestReconcileStartBelowRow4EarlierBoot(t *testing.T) {
 	}
 }
 
+// Below row 4 a start that cannot create the BlockQuarantine of an earlier
+// boot's AuthorizeStart returns an error to retry, whether or not that
+// intent's CAS took effect.
+func TestReconcileStartBelowRow4Unreported(t *testing.T) {
+	for _, effect := range []bool{false, true} {
+		tn := newServedNode(t)
+		tn.mustPrepare(t)
+		tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+		if effect {
+			tn.api.lostCAS = 1
+		} else {
+			tn.api.casErrs = 1
+		}
+		if r := tn.authorize(t); r.Result != authority.Unavailable {
+			t.Fatalf("CAS took effect %t: reply %+v, want Unavailable", effect, r)
+		}
+		tn.reboot(t)
+		tn.unackedConflict()
+		tn.bqs.fails = 1
+		if err := tn.reconcileStart(t.Context(), tn.record()); !errors.Is(err, reconcile.ErrRetry) {
+			t.Errorf("CAS took effect %t: start: %v, want an error to retry", effect, err)
+		}
+	}
+}
+
 // Row 7 archives the record of the incarnation before a transfer and
 // initializes one of the new incarnation, its block Quarantined and every
 // owner's retired Claim UIDs retired; writeIDs go on. A generation mirror
