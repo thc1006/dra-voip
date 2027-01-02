@@ -1315,9 +1315,9 @@ starts with `the local record is lost`,
 closed state or, when the admission stays `Closed` after steps 1 and 2, a restart of
 Kamailio's container. In the first case a restart of the container can take the place of
 step 1. The reason then starts with `Kamailio started incarnation`, and step 2 is needed
-after the restart. A restart costs the blocks of the relays registered before it, and with
-a lost record it can also cost those of relays that are not registered. A recovery request
-for a lost record can cost those too. See
+after the restart. A restart costs the blocks of the relays registered before it. The
+loss of the record can cost those of relays that are not registered, also without a
+restart. See
 [Replacing blocks after a restart of Kamailio](#replacing-blocks-after-a-restart-of-kamailio).
 The ControlTerm is the chart's `kamailio.controlTerm`, `kamailio-0` by default.
 
