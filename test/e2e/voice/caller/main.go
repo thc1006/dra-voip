@@ -94,7 +94,8 @@ type report struct {
 	Barges    []barge  `json:"barges"`
 	Sent      []sent   `json:"sent"`
 	Got       []got    `json:"got"`
-	Strangers int      `json:"strangers"` // packets from elsewhere than Relay
+	Unsent    int      `json:"unsent,omitempty"` // RTP packets whose write failed, not in Sent
+	Strangers int      `json:"strangers"`        // packets from elsewhere than Relay
 }
 
 type caller struct {
@@ -299,14 +300,17 @@ func (c *caller) stay(ack sipua.Msg) {
 // replyFrames is the length of the gateway's default tone in packets.
 const replyFrames = 30
 
-// judge returns what was missing from a call that was hung up. Every call
-// needs replyFrames packets of the reply to its first interruption. One with
-// c.length also needs sound until its end, without a gap of over 1 s, unless
-// c.lost, or with c.reseed none from the second interruption on, since the
-// gateway takes only the first SSRC.
+// judge returns what was missing from a call that was hung up. Every call has
+// to have sent all its RTP packets, and needs replyFrames packets of the reply
+// to its first interruption. One with c.length also needs sound until its end,
+// without a gap of over 1 s, unless c.lost, or with c.reseed none from the
+// second interruption on, since the gateway takes only the first SSRC.
 func (c *caller) judge() error {
 	if c.rep.PeerBye != 0 {
 		return errors.New("the peer hung up")
+	}
+	if c.rep.Unsent != 0 {
+		return fmt.Errorf("%d RTP packets could not be sent", c.rep.Unsent)
 	}
 	starts, second := 0, 0
 	for _, g := range c.rep.Got {
@@ -393,9 +397,13 @@ func (c *caller) talk(ctx context.Context, relay netip.AddrPort) {
 		}
 		p := inject.Packet(first, seq, ts, ssrc, frame)
 		now := time.Now().UnixNano()
-		_, _ = c.rtp.WriteToUDPAddrPort(p, relay)
+		_, err := c.rtp.WriteToUDPAddrPort(p, relay)
 		c.mu.Lock()
-		c.rep.Sent = append(c.rep.Sent, sent{now, seq, ssrc, left > 0})
+		if err != nil {
+			c.rep.Unsent++
+		} else {
+			c.rep.Sent = append(c.rep.Sent, sent{now, seq, ssrc, left > 0})
+		}
 		c.mu.Unlock()
 		left = max(left-1, 0)
 		seq, ts, next = seq+1, ts+inject.Samples, next.Add(inject.PTime)
