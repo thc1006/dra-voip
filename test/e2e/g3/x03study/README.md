@@ -1,9 +1,9 @@
 # X03's handover sequences: the lab runs
 
 These tools are for the lab runs of [the ten handover sequences](../../../../docs/cases/g3.md#the-ten-handover-sequences)
-that [#9047](https://github.com/thc1006/dra-voip/issues/9047) asks for. No lab driver runs the
-sequences yet. The tools plan the runs and check their review. They run nothing, and no verdict
-comes from them. They need Python 3.11 or later and no packages.
+that [#9047](https://github.com/thc1006/dra-voip/issues/9047) asks for. [x03seqlab.sh](../x03seqlab.sh)
+runs sequences 1 to 9 of a plan. The tools plan the runs and check their review. They run nothing,
+and no verdict comes from them. They need Python 3.11 or later and no packages.
 
 ## The container tests
 
