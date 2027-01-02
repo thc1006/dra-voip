@@ -1006,6 +1006,9 @@ A summary of the runner has `"format": 1`. If a summary has no `format`, its `SH
 line of `end-check.txt`. The command then says so on stderr, since it does not notice if
 `end-check.txt` was cut or if `labctl` did not exit with 0.
 
+The runs of a summary without a `format` may list an image without an ID. The command names it on
+stderr, and compares it with the other attempts by its name and reference.
+
 It does not read the captures and logs again. `test/e2e/g3/cmd/judge` does. That command replaces
 `verdict.json` when it is given `-overwrite`, so give it a copy of the evidence.
 
