@@ -1336,10 +1336,12 @@ If the file can be read and Kamailio stays closed, also with a reason that start
 remove the file: the record is lost then.
 
 After the loss of the record, Kamailio stays closed until the executor can list Kamailio's
-calls, also after a recovery request or a restart of its container. The executor cannot
-list more than 12,000 calls. A Warning Event `CallWithoutRelay` about the Kamailio Pod
-says that some live calls name no relay in their dialog variable `dra`. List the dialogs
-with `kamcmd dlg.list` in Kamailio's container to find them.
+calls, also after a recovery request or a restart of its container. If the record is
+missing or cannot be decoded when Kamailio restarts, Kamailio also stays closed until the
+executor can list the SetAuthorities and the RelayEpochs. The executor cannot list more
+than 12,000 calls. A Warning Event `CallWithoutRelay` about the Kamailio Pod says that
+some live calls name no relay in their dialog variable `dra`. List the dialogs with
+`kamcmd dlg.list` in Kamailio's container to find them.
 
 After a restart of Kamailio in the first case, restart voip-controller too, as in step 2:
 the executor waits for a higher term, and voip-controller raises the term only when it
