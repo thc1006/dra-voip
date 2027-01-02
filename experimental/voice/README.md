@@ -49,6 +49,24 @@ the signal. The worker has to answer 503, and the same if it was resumed before
 the body came. A new turn after the resume has to get its 200. There is no Actor
 and no snapshot in this check.
 
+### Replace the worker between two turns
+
+```sh
+python3 -B experimental/voice/check_replacement.py --bin "$B" --out replacement
+```
+
+Each of the two calls has two turns. After the first one the worker is killed
+with SIGKILL, and a second worker starts at the same address. The gateway runs
+on, and the second turn has to play in the same session with a new grant. In the
+call named `evicted` the first worker got a SIGTERM before the INVITE, so the
+first turn has to be the fallback. The output directory keeps the instance IDs
+of the workers, the gateway's events, the packets with the time at which the
+kernel got them, and the recording with its plan and report.
+
+The gateway logs every worker of `-worker` under the same name, so its events do
+not say which process answered a turn. Nothing here replaces an Actor, and no
+call says how long a replacement takes.
+
 ### Measure an interruption and the pacing
 
 ```sh
