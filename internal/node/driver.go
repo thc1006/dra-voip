@@ -112,8 +112,8 @@ func (d *Driver) WatchHealthStatus(context.Context, chan<- kubeletplugin.DeviceH
 // them. An Available block that publishable refuses is left out too;
 // AddBlocks reports it. One whose AddressPartition is not read yet, or for
 // which the port sysctls could not be read, is frozen, and unread says so.
-// One the record does not list is frozen too, as Prepare refuses it. Every
-// block of another machine's record is left out
+// One the record does not offer, or an Untrusted one, is frozen too, as
+// Prepare refuses it. Every block of another machine's record is left out
 // (design L418). The baseline build publishes none: its blocks are not
 // granted through DRA.
 func (n *Node) entries(tx *ledgerTx, onHost func(netip.Addr) bool) (out, absent, other []publish.Entry, err error) {
@@ -131,7 +131,7 @@ func (n *Node) entries(tx *ledgerTx, onHost func(netip.Addr) bool) (out, absent,
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		e := publish.Entry{Name: b.Name, Block: blk, State: b.State, Frozen: n.blockFrozen(b.Name)}
+		e := publish.Entry{Name: b.Name, Block: blk, State: b.State, Frozen: b.Untrusted || n.blockFrozen(b.Name)}
 		if blk.Authority != endpoint.BuildAuthority {
 			if b.State != "Retired" {
 				other = append(other, e)
