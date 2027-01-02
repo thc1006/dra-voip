@@ -163,6 +163,11 @@ notes](substrate/README.md).
 
 * Each answered call is a new session with a random ID. A turn has one reply,
   from the worker or the fallback, and a send that failed uses it up too.
+* `voice-worker` admits a turn if no eviction was pending when its headers came
+  and none has come when the whole body is read. Otherwise it refuses the turn
+  with a 503, also if it was resumed in between, or with a 400 if the body is
+  malformed or cut short. The gateway then plays the fallback. An eviction after
+  that last look cannot take the reply back.
 * A worker's reply counts only for the latest grant, from the worker the grant
   names, and before its deadline. The deadline is checked once more after the
   log of the intent is written and right before the first packet. The time of

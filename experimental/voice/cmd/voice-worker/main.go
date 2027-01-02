@@ -77,14 +77,21 @@ func instance() http.HandlerFunc {
 	}
 }
 
-// handler serves turns. With eviction it also reports evicted at /eviction,
-// where a POST clears it.
-func handler(eviction bool, evicted *atomic.Bool) http.Handler {
+// evictions counts the signals that came, and those that a resume cleared.
+type evictions struct{ seen, cleared atomic.Uint64 }
+
+func (e *evictions) pending() bool { return e.seen.Load() != e.cleared.Load() }
+
+// handler serves turns. It refuses one if an eviction is pending or comes
+// before the whole turn is read. With eviction it also reports a pending one at
+// /eviction, where a POST clears it.
+func handler(eviction bool, e *evictions) http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("GET /readyz", func(http.ResponseWriter, *http.Request) {})
 	m.HandleFunc("GET /instance", instance())
 	m.HandleFunc("POST /turn", func(w http.ResponseWriter, r *http.Request) {
-		if evicted.Load() {
+		before := e.seen.Load()
+		if e.pending() {
 			http.Error(w, "eviction pending", http.StatusServiceUnavailable)
 			return
 		}
@@ -93,20 +100,24 @@ func handler(eviction bool, evicted *atomic.Bool) http.Handler {
 			http.Error(w, "bad turn", http.StatusBadRequest)
 			return
 		}
+		if e.seen.Load() != before {
+			http.Error(w, "evicted during the turn", http.StatusServiceUnavailable)
+			return
+		}
 		reply(w, t)
 	})
 	if !eviction {
 		return m
 	}
 	m.HandleFunc("GET /eviction", func(w http.ResponseWriter, _ *http.Request) {
-		reply(w, map[string]bool{"evicted": evicted.Load()})
+		reply(w, map[string]bool{"evicted": e.pending()})
 	})
 	m.HandleFunc("POST /eviction", func(w http.ResponseWriter, r *http.Request) {
 		if r.ContentLength != 0 {
 			http.Error(w, "the body must be empty", http.StatusBadRequest)
 			return
 		}
-		evicted.Store(false)
+		e.cleared.Store(e.seen.Load())
 		reply(w, map[string]bool{"evicted": false})
 	})
 	return m
@@ -159,18 +170,18 @@ func run() error {
 	if !serving {
 		return stream(os.Stdin, os.Stdout, *many)
 	}
-	var evicted atomic.Bool
+	var e evictions
 	if *eviction {
 		// Agent Substrate snapshots the process after the signal, so it must go on.
 		term := make(chan os.Signal, 1)
 		signal.Notify(term, syscall.SIGTERM)
 		go func() {
 			for range term {
-				evicted.Store(true)
+				e.seen.Add(1)
 			}
 		}()
 	}
-	srv := http.Server{Addr: *addr, Handler: handler(*eviction, &evicted), MaxHeaderBytes: 8192,
+	srv := http.Server{Addr: *addr, Handler: handler(*eviction, &e), MaxHeaderBytes: 8192,
 		ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 4 * time.Second, WriteTimeout: 4 * time.Second, IdleTimeout: 20 * time.Second}
 	return srv.ListenAndServe()
 }
