@@ -203,6 +203,8 @@ func (n *Node) reportVerified(ctx context.Context, v verified, err error) {
 // dropLostCommit removes the note of a lost commit, once the record is
 // isolated or its history is left behind.
 func (n *Node) dropLostCommit() error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
 	if n.lostCommit == "" {
 		return nil
 	}
@@ -324,7 +326,9 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 			return err
 		}
 		if !archived && d.Row != 7 {
+			n.mu.Lock()
 			back := n.lostCommit != ""
+			n.mu.Unlock()
 			if n.Ledger.Mirror != "" && !back {
 				g, _ := tx.tx.Gen(n.Record)
 				back, err = state.MirrorAhead(n.Ledger.Mirror, n.Record, g)

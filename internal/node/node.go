@@ -89,10 +89,6 @@ type Node struct {
 	SelfCheck func(context.Context) hostcheck.Report
 	// kubeEvents sends the Events about the node's Node.
 	kubeEvents *publish.NodeEvents
-	// lostCommit is the note that a start of this boot found state.db may
-	// have lost its last commit, until row 13 isolates the record; "" for
-	// none.
-	lostCommit string
 	// cleaning, if set, gets a value when a block went to Cleaning; Run sets it.
 	cleaning chan struct{}
 	// publishTainted publishes the blocks and waits for block's taint; Run sets it.
@@ -100,7 +96,9 @@ type Node struct {
 	// publishTaints publishes the blocks' new taints only; Run sets it.
 	publishTaints func(ctx context.Context) error
 
-	mu      sync.Mutex
+	mu         sync.Mutex
+	lostCommit string // the note of a lost commit of state.db, "" for none; under mu
+
 	uids    map[string]*locks.Lock
 	servers map[string]*authority.Server  // by claim UID
 	relays  map[ids.EpochID]proc.Identity // authorized by this process
