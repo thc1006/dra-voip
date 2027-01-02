@@ -129,8 +129,12 @@ def pod(raw):
 
 def completed(raw):
     """The time of each row of SIPp's statistics, and the calls completed by then."""
-    return [(epoch(r["CurrentTime"].split("\t")[2]), int(r["SuccessfulCall(C)"]))
+    rows = [(epoch(r["CurrentTime"].split("\t")[2]), int(r["SuccessfulCall(C)"]))
             for r in csv.DictReader(raw.splitlines(), delimiter=";")]
+    require(rows, "no rows")
+    times = [at for at, _ in rows]
+    require(times == sorted(times), "the rows are out of order")
+    return rows
 
 
 def calls(raw, rows, up, gaps):
