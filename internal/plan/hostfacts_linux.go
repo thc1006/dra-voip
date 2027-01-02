@@ -310,6 +310,14 @@ func processLevel(dir string, args []string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// The deprecated flag names every plugin that is on.
+	on, err := pluginNames(args, "--admission-control")
+	if err != nil {
+		return "", err
+	}
+	if len(flagValues(args, "--admission-control")) > 0 && !slices.Contains(on, "PodSecurity") {
+		return "privileged", nil
+	}
 	configs := flagValues(args, "--admission-control-config-file")
 	if len(configs) == 0 || slices.Contains(off, "PodSecurity") {
 		return "privileged", nil
