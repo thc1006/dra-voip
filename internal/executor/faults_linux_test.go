@@ -103,3 +103,23 @@ func TestFenceStopsBeforeAck(t *testing.T) {
 		t.Errorf("fenceAck %+v after %d updates, want term 4 once", a, acks.acks)
 	}
 }
+
+// A fenceAck whose reply was lost stands: the next fence records it and
+// does not write it again.
+func TestFenceStopsAfterAck(t *testing.T) {
+	e, _, api, acks := fencer(t)
+	api.term.Spec.Term = 4
+	failOnce(t, fault.ExecutorFenceAfterAck)
+	if err := e.Fence(t.Context()); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("Fence: %v, want EIO", err)
+	}
+	if r, err := e.Load(); err != nil || r.Term != 4 || r.Acked || api.term.Status.FenceAck.Term != 4 {
+		t.Errorf("record %+v, %v, fenceAck %+v; want term 4 in both, not recorded as acknowledged", r, err, api.term.Status.FenceAck)
+	}
+	if err := e.Fence(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := e.Load(); err != nil || !r.Acked || acks.acks != 1 {
+		t.Errorf("record %+v, %v after %d fenceAcks; want one, recorded", r, err, acks.acks)
+	}
+}
