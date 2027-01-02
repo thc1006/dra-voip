@@ -933,7 +933,8 @@ It prints the verdict of the case and of each case judged from its runs, and exi
 them are PASS. It prints no verdict if one of these files is missing, or if:
 
 - a summary, a `run.json` or a file that a `run.json` lists has changed;
-- the runs are of more than one commit;
+- the runs are of more than one commit, or a variant had other images in one attempt than in
+  another;
 - `plan.json` is not the plan of the attempt, or a run has another seed than it;
 - a `verdict.json` has another case, observation or verdict than the `run.json` beside it;
 - a verdict does not follow from the observations beside it;
