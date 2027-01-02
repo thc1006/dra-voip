@@ -18,7 +18,8 @@ limitations under the License.
 // test/e2e/g2/path.sh runs: ualist prints the chart's kamailio.uaList for
 // the case's UAs, or the first N of ua-a to ua-j, and the -extra ones, call
 // places the case's call, or call A or B of the active-drain case, and
-// leaves it in DIR, and judge judges the run in DIR, of the path case,
+// leaves it in DIR, with -lose-callee a call whose callee is killed once it
+// is up, and judge judges the run in DIR, of the path case,
 // with -stopped of the path case whose relay the run stopped in the call
 // (M20's stop-relay), with -blocked of the path case that dropped the
 // caller's media (M20's port-block), with -refreshed of the path case whose
@@ -51,7 +52,7 @@ limitations under the License.
 // Usage:
 //
 //	path ualist -subnet CIDR -kamailio IP [-uas N] [-extra LAST_OCTET:PORT]...
-//	path call -network NAME -subnet CIDR -kamailio IP -out DIR [-uas N] [-call path|active|new|third] [-duration D]
+//	path call -network NAME -subnet CIDR -kamailio IP -out DIR [-uas N] [-call path|active|new|third] [-duration D] [-lose-callee]
 //	path lab-ualist [-load|-ten]
 //	path lab-call -ssh SSH -out DIR [-call path|active|new] [-duration D]
 //	path cfg-reads DIR
@@ -93,7 +94,7 @@ import (
 )
 
 const usage = `usage: path ualist -subnet CIDR -kamailio IP [-uas N] [-extra LAST_OCTET:PORT]...
-       path call -network NAME -subnet CIDR -kamailio IP -out DIR [-uas N] [-call path|active|new|third] [-duration D]
+       path call -network NAME -subnet CIDR -kamailio IP -out DIR [-uas N] [-call path|active|new|third] [-duration D] [-lose-callee]
        path lab-ualist [-load|-ten]
        path lab-call -ssh SSH -out DIR [-call path|active|new] [-duration D]
        path cfg-reads DIR
@@ -197,15 +198,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	uas := fs.Int("uas", 2, "")
 	name := fs.String("call", "path", "")
 	d := fs.Duration("duration", 0, "")
+	lose := fs.Bool("lose-callee", false, "")
 	var extra []string
 	fs.Func("extra", "", func(s string) error { extra = append(extra, s); return nil })
 	err := fs.Parse(args[1:])
 	c, ok := callOf(fs, *name, *d)
-	if err != nil || !ok || fs.NArg() > 0 || args[0] == "call" && (*network == "" || *out == "" || len(extra) > 0) {
+	if err != nil || !ok || fs.NArg() > 0 || args[0] == "call" && (*network == "" || *out == "" || len(extra) > 0) || args[0] == "ualist" && *lose {
 		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
 	}
-	if err := place(ctx, args[0] == "call", *network, *subnet, *kamailio, *out, *uas, extra, c, stdout); err != nil {
+	if err := place(ctx, args[0] == "call", *network, *subnet, *kamailio, *out, *uas, extra, c, *lose, stdout); err != nil {
 		_, _ = fmt.Fprintf(stderr, "path: %v\n", err)
 		return 1
 	}
@@ -289,8 +291,9 @@ func callOf(fs *flag.FlagSet, name string, d time.Duration) (g0a.Call, bool) {
 }
 
 // place prints the UA list of the first uas UAs and the extra ones, or
-// with call places c between them and leaves it in out.
-func place(ctx context.Context, call bool, network, subnet, kamailio, out string, uas int, extra []string, c g0a.Call, stdout io.Writer) error {
+// with call places c between them, with lose until its callee is killed,
+// and leaves it in out.
+func place(ctx context.Context, call bool, network, subnet, kamailio, out string, uas int, extra []string, c g0a.Call, lose bool, stdout io.Writer) error {
 	p, err := netip.ParsePrefix(subnet)
 	k, kerr := netip.ParseAddr(kamailio)
 	if err := errors.Join(err, kerr); err != nil {
@@ -316,7 +319,7 @@ func place(ctx context.Context, call bool, network, subnet, kamailio, out string
 	if err != nil {
 		return err
 	}
-	return g2.Place(ctx, rt, t, dir, c)
+	return g2.Place(ctx, rt, t, dir, c, lose)
 }
 
 // labCall places the call that -call names, as call does, between the
