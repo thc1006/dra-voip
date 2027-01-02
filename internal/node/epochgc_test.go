@@ -565,6 +565,44 @@ func TestCollectEpochsAfterRefusedWrite(t *testing.T) {
 	}
 }
 
+// A round whose isolation or transfer failed inside its transaction deletes
+// nothing either.
+func TestCollectEpochsAfterFailedIsolation(t *testing.T) {
+	for _, row := range []int{7, 10} {
+		tn, dir := grantedAgain(t)
+		err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+			if row == 7 {
+				// A claim UID that state.db does not take.
+				tn.api.eo.Spec.Owners[0].RetiredClaimUIDs = []string{""}
+				return nil
+			}
+			// The epoch of an earlier boot's start is stored already.
+			in := state.IntentBody{Block: testBlock, ToState: "Starting", ClaimUID: testUID, Epoch: ids.EpochID{3}, CallerBootID: otherUID}
+			return errors.Join(tx.AddEpoch(testRecord, in.Epoch, state.Epoch{Block: testBlock, ClaimUID: testUID, BootID: otherUID}),
+				tx.WriteIntent(testRecord, ids.TxnID{3}, state.Intent{Kind: state.IntentAuthorize, State: state.IntentWritten, Body: in}))
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row == 7 {
+			tn.transferHere()
+		} else {
+			st := tn.record().Status
+			st.WriteID = ids.WriteID{7: 99}.String()
+			tn.api.put(st)
+		}
+		if err := tn.reconcileRound(t.Context()); err == nil || tn.block(t).State != "Prepared" {
+			t.Fatalf("row %d: %v, block %s; want the isolation failed", row, err, tn.block(t).State)
+		}
+		if err := tn.CollectEpochs(t.Context()); err != nil || len(tn.res.objs) != 1 {
+			t.Errorf("row %d: %v, %d RelayEpochs, want 1", row, err, len(tn.res.objs))
+		}
+		if _, err := os.Stat(dir); err != nil {
+			t.Errorf("row %d: %v, want the journal kept", row, err)
+		}
+	}
+}
+
 // refusedRead has a write refused after the next read of tn's record.
 type refusedRead struct {
 	*fakeAPI

@@ -58,7 +58,9 @@ type Ledger struct {
 	// frozen; backoff doubles with each such commit. Under the local lock.
 	frozen  time.Time
 	backoff time.Duration
-	refused atomic.Bool // a transaction was not run or not committed since reconcileRound cleared it
+	// A transaction was not run or not committed, or an isolation failed,
+	// since reconcileRound cleared it.
+	refused atomic.Bool
 }
 
 // maxBackoff bounds the freeze after a commit that did not happen.

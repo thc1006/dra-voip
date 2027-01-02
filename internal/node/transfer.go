@@ -80,6 +80,7 @@ func (n *Node) transfer(ctx context.Context, eo *v1alpha1.EndpointOwnership) err
 		err = n.watchArchived()
 	}
 	if err != nil {
+		n.Ledger.refused.Store(true) // the isolation below waits too
 		return errors.Join(err, n.killHolders(ctx, eo, blocks))
 	}
 	err = n.isolate(ctx, eo, blocks, 7)
