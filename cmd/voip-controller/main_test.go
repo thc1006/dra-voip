@@ -592,8 +592,12 @@ func (d drainRequests) UpdateStatus(_ context.Context, rd *v1alpha1.RelayDrain) 
 }
 
 // lateRequests interrupts the process at each List, which returns only a
-// while after its context ended.
-type lateRequests struct{ returned atomic.Int32 }
+// while after its context ended. returned has no lock: only run's wait orders
+// the write before the read, and -race fails the test without it.
+type lateRequests struct {
+	returned int
+	done     chan struct{}
+}
 
 func (r *lateRequests) List(ctx context.Context, _ metav1.ListOptions) (*v1alpha1.RelayDrainList, error) {
 	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
@@ -603,7 +607,8 @@ func (r *lateRequests) List(ctx context.Context, _ metav1.ListOptions) (*v1alpha
 	for range 1000 {
 		goruntime.Gosched()
 	}
-	r.returned.Add(1)
+	r.returned++
+	close(r.done)
 	return nil, ctx.Err()
 }
 
@@ -614,15 +619,19 @@ func (r *lateRequests) UpdateStatus(_ context.Context, rd *v1alpha1.RelayDrain) 
 // The process ends only once the Drainer's pass has returned. Only the
 // Drainer lists the requests: a second SIGINT could come after run returns.
 func TestMainWaitsForDrainer(t *testing.T) {
-	requests := &lateRequests{}
+	requests := &lateRequests{done: make(chan struct{})}
 	connect(t, &clients{c: &watchless{t: t}, terms: &ackTerms{ct: v1alpha1.ControlTerm{Spec: v1alpha1.ControlTermSpec{Term: 4}}},
 		owners: oneOwner{}, epochs: unlistedEpochs{}, sets: &interruptSets{}, requests: requests})
 	t.Setenv("POD_NAME", "voip-controller-a")
 	var stderr bytes.Buffer
 	rc := run([]string{"--witness-source=kamailio", "--control-term=kamailio-0", "--managed-namespaces=voip-ns1",
 		"--relay-image=r", "--rtpengine-image=e", "--relay-rules=h", "--relay-protocol=2"}, &stderr)
-	if n := requests.returned.Load(); rc != 0 || n != 1 {
+	if n := requests.returned; rc != 0 || n != 1 {
 		t.Errorf("exit %d, %d Lists returned, stderr %q; want 0 after the Drainer's one", rc, n, stderr.String())
+	}
+	select {
+	case <-requests.done: // a write after the read is still in this test
+	case <-time.After(10 * time.Second):
 	}
 }
 
