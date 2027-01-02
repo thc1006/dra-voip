@@ -73,12 +73,12 @@ steps_file() { echo "$out/$1/live/$2/steps.jsonl"; }
 
 carried() { grep -q 'Confirmed peer address' "$out/relay-R.log"; }
 
-# round_at is m05.sh's, but no relay drained on R's node before R: the
-# last phase of a RelayEpoch that dra-voip-node wrote, also in a round.
+# round_at is m05.sh's, but no relay drained on R's node before R: the last
+# heartbeat of dra-voip-node, which only the rounds 5 s apart write.
 round_at() {
   node_log "$worker" --all-containers | sed -n 's/^dravoip-event //p' |
-    jq -se 'map(select(.kind == "epoch-status") | .realtime) | last' ||
-    fail "dra-voip-node on $worker logged no phase of a RelayEpoch"
+    jq -se 'map(select(.kind == "external-lock" and .data.holder == "heartbeat") | .realtime) | last' ||
+    fail "dra-voip-node on $worker logged no heartbeat"
 }
 
 # labcap captures the bridge, and the media on R's node, from drv_up on.

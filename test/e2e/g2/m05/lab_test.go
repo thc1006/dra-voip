@@ -152,7 +152,7 @@ fire_c4_c3`)
 }
 
 // Before a planned drain the triggers go out 0.3 s early, counted from the
-// last phase that dra-voip-node on R's node wrote.
+// last heartbeat of dra-voip-node on R's node.
 func TestLabRound(t *testing.T) {
 	out := t.TempDir()
 	if b, _, _, err := labDriver(t, out, `node_log() {
@@ -160,7 +160,8 @@ func TestLabRound(t *testing.T) {
   cat <<'EOF'
 I1225 a line of the log
 dravoip-event {"kind":"epoch-status","realtime":7000000000,"data":{"to":"Serving"}}
-dravoip-event {"kind":"epoch-status","realtime":9000000000,"data":{"to":"Registrable"}}
+dravoip-event {"kind":"external-lock","realtime":9000000000,"data":{"holder":"heartbeat"}}
+dravoip-event {"kind":"external-lock","realtime":9800000000,"data":{"holder":"SyncTightenings"}}
 dravoip-event {"kind":"block-state","realtime":9900000000,"data":{"to":"Serving"}}
 EOF
 }
@@ -175,8 +176,8 @@ c3_lands`); err != nil {
 	if b, err := os.ReadFile(filepath.Join(out, "round")); err != nil || string(b) != "8700000000\n" {
 		t.Errorf("to_round got %q, %v; want 8700000000", b, err)
 	}
-	if b, _, _, err := labDriver(t, t.TempDir(), "node_log() { :; }\nround_at"); err == nil || !strings.Contains(b, "logged no phase of a RelayEpoch") {
-		t.Errorf("round_at without a phase = %v, want its fail:\n%s", err, b)
+	if b, _, _, err := labDriver(t, t.TempDir(), "node_log() { :; }\nround_at"); err == nil || !strings.Contains(b, "logged no heartbeat") {
+		t.Errorf("round_at without a heartbeat = %v, want its fail:\n%s", err, b)
 	}
 }
 
