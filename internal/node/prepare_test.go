@@ -89,7 +89,7 @@ func (tn *testNode) prepareClaim(t *testing.T, c *resourceapi.ResourceClaim) ([]
 }
 
 // openGrant writes a grant intent of testUID on testBlock that got to st.
-// A Sent one has an attempt, which the API shows.
+// One that was sent has an attempt, which the API shows.
 func (tn *testNode) openGrant(t *testing.T, st reconcile.IntentState) reconcile.Intent {
 	t.Helper()
 	in := reconcile.Intent{TxnID: ids.TxnID{7}, Kind: reconcile.Grant, TargetGen: 1,
@@ -101,7 +101,7 @@ func (tn *testNode) openGrant(t *testing.T, st reconcile.IntentState) reconcile.
 		if err := tx.WriteIntent(in); err != nil {
 			return err
 		}
-		if st == reconcile.Sent {
+		if st != reconcile.Written {
 			w, err := tx.NextWriteID()
 			if err != nil {
 				return err
@@ -109,6 +109,7 @@ func (tn *testNode) openGrant(t *testing.T, st reconcile.IntentState) reconcile.
 			if err := tx.AddAttempt(in.TxnID, w); err != nil {
 				return err
 			}
+			in.Attempts = []ids.WriteID{w}
 			tn.api.eo.Status.TxnID, tn.api.eo.Status.WriteID = in.TxnID.String(), w.String()
 		}
 		in.State = st

@@ -566,15 +566,17 @@ func (n *Node) settleStart(ctx context.Context, in reconcile.Intent, id proc.Ide
 		return authority.Reply{Result: authority.Unavailable, Detail: "another caller's start of this claim is not settled"}
 	}
 	in, err := n.resume(ctx, in)
-	if err != nil {
+	if err != nil && !errors.Is(err, errNotShown) {
 		return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
 	}
 	// Rows that isolate come before the commit, as in a round.
-	switch isolated, err := n.isolateStale(ctx); {
-	case err != nil:
-		return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
+	switch isolated, ierr := n.isolateStale(ctx); {
+	case ierr != nil:
+		return authority.Reply{Result: authority.Unavailable, Detail: ierr.Error()}
 	case isolated:
 		return authority.Reply{Result: authority.NotPrepared, Detail: "block " + b.Block + " is Quarantined"}
+	case err != nil:
+		return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
 	}
 	err = n.commitAuthorize(context.WithoutCancel(ctx), in)
 	var r refusal

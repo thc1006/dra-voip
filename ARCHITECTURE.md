@@ -603,8 +603,9 @@ Prepare refuses a claim UID this machine granted before and no longer holds, and
 any revoked one; an incomplete socket scan counts as unknown. After a crash, a
 later Prepare finishes an update that took effect from the stored bytes, unless
 Unprepare came first. Every rebuild uses the same bytes, so a rebuilt file
-matches the one a running relay has. An intent from before a reboot, or one
-whose conditional write was never sent, is abandoned.
+matches the one a running relay has. An intent is abandoned if it is from before a
+reboot, if its conditional write was never sent, or if the record no longer shows
+that write.
 
 Unprepare writes a revocation entry, deletes the CDI spec and then the
 configuration directory, and clears the holder last, without an API call: on a

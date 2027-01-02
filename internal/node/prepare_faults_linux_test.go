@@ -19,6 +19,7 @@ limitations under the License.
 package node
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -58,6 +59,7 @@ func TestPrepareBeforeReplyFault(t *testing.T) {
 func TestPrepareChecksRecordBeforePublishing(t *testing.T) {
 	tn, other := grantBehindRecord(t)
 	taints := tn.publishing()
+	tn.publishTaints = func(ctx context.Context) error { return tn.publishTainted(ctx, testBlock) }
 	if _, err := tn.prepare(t); err == nil || errors.Is(err, reconcile.ErrRetry) || !strings.Contains(err.Error(), "is Quarantined") {
 		t.Errorf("second Prepare = %v, want a Quarantined block, not a retry", err)
 	}
@@ -75,6 +77,7 @@ func TestPrepareIsolateErrorPublishes(t *testing.T) {
 	refused := errors.New("refused")
 	tn.bqs.err = refused
 	taints := tn.publishing()
+	tn.publishTaints = func(ctx context.Context) error { return tn.publishTainted(ctx, testBlock) }
 	if _, err := tn.prepare(t); !errors.Is(err, refused) {
 		t.Errorf("second Prepare = %v, want %v", err, refused)
 	}
