@@ -250,3 +250,12 @@ func (s *seqLab) mustVM(args ...string) []byte {
 	}
 	return out
 }
+
+// kill kills container with SIGKILL and waits for its next start.
+func (s *seqLab) kill(container string) {
+	s.t.Helper()
+	started := s.mustVM("kill", container)
+	if container == "kamailio" {
+		s.started = strings.TrimSpace(string(started))
+	}
+}
