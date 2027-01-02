@@ -322,9 +322,10 @@ func TestAuditSeriesImageIDs(t *testing.T) {
 			}
 		}
 	}
-	// In the first series only NG04 is valid.
-	for _, m17 := range [][3]runjson.JudgmentResult{{"void", "void", "void"}, hold} {
-		dirs = formalM17(t, oneHead, m17, hold)
+	void := [3]runjson.JudgmentResult{"void", "void", "void"}
+	// Only NG04 is valid in the first series, and only M17 in the second.
+	for _, s := range [][2][3]runjson.JudgmentResult{{void, hold}, {hold, void}, {hold, hold}} {
+		dirs = formalM17(t, oneHead, s[0], s[1])
 		edit(`"id": "sha256:1"`, `"id": ""`, "listen/run.json")
 		wantNone(t, dirs, "without an ID")
 	}
