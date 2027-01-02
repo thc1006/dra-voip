@@ -58,6 +58,10 @@ spec:
               message: blocks can only be appended, and a block can only become retired
             - rule: self.owners.size() >= oldSelf.owners.size() && oldSelf.owners.all(i, o, self.owners[i] == o)
               message: owners can only be appended
+            - rule: >-
+                self.owners.all(i, o, i < oldSelf.owners.size() ||
+                o.machineUUID == self.owners[i-1].machineUUID || has(o.fencingRef))
+              message: an owner added on another machine has a fencingRef
             - rule: '!oldSelf.retired || self.retired'
               message: retired cannot be undone
             - rule: 'self.owners.map(o, has(o.retiredClaimUIDs) ? o.retiredClaimUIDs.size() : 0).sum() <= 4096'

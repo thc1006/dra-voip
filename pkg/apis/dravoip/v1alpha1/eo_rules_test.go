@@ -39,6 +39,7 @@ const (
 	msgSetIDs    = "no two blocks may have the same kamailioSetID"
 	msgGatePorts = "no two blocks may have the same gateIngress.port"
 	msgOwners    = "owners can only be appended"
+	msgFenced    = "an owner added on another machine has a fencingRef"
 	msgUnretire  = "retired cannot be undone"
 	msgAckDown   = "conflictAck cannot decrease"
 	msgClaims    = "the owners hold at most 4096 retiredClaimUIDs in all"
@@ -180,6 +181,11 @@ func TestEOSpecRules(t *testing.T) {
 	}
 	addBlock := func(e *EndpointOwnership) { e.Spec.Blocks = append(e.Spec.Blocks, labBlock(2)) }
 	retireAll := func(e *EndpointOwnership) { e.Spec.Retired = true }
+	onB := func(incarnation int64, ref string) Owner {
+		o := transfer(incarnation, ref)
+		o.Reason = "reenroll"
+		return o
+	}
 	none := func(*EndpointOwnership) {}
 	runRules(t, eoCRD, lab, []ruleCase[EndpointOwnership]{
 		{"canonical localIP", nil, none, msgLocalIP, false},
@@ -229,6 +235,11 @@ func TestEOSpecRules(t *testing.T) {
 		{"owner appended", none, addOwner(transfer(2, "case-1")), msgOwners, false},
 		{"owner changed", none, func(e *EndpointOwnership) { e.Spec.Owners[0].At = "2026-12-07T09:00:00Z" }, msgOwners, true},
 		{"owner removed", addOwner(transfer(2, "case-1")), func(e *EndpointOwnership) { e.Spec.Owners = e.Spec.Owners[:1] }, msgOwners, true},
+		{"reenroll on another machine", none, addOwner(onB(5, "")), msgFenced, true},
+		{"reenroll on another machine, fenced", none, addOwner(onB(5, "case-1")), msgFenced, false},
+		{"reenroll on the same machine", none, addOwner(owner(5, "reenroll")), msgFenced, false},
+		// An owner that the record had before is not checked.
+		{"transfer of a record with such a reenroll", addOwner(onB(5, "")), addOwner(transfer(6, "case-1")), msgFenced, false},
 		{"record retired", none, func(e *EndpointOwnership) { e.Spec.Retired = true }, msgUnretire, false},
 		{"record unretired", func(e *EndpointOwnership) { e.Spec.Retired = true }, func(e *EndpointOwnership) { e.Spec.Retired = false }, msgUnretire, true},
 		{"ack raised", none, func(e *EndpointOwnership) { e.Spec.ConflictAck = 1 }, msgAckDown, false},
