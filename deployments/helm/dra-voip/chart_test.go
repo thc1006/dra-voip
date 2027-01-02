@@ -182,6 +182,10 @@ func TestInstallGuards(t *testing.T) {
 		{append(relays, "--set-json", `relay.tolerations=[{"key":"media","value":true}]`), `relay.tolerations: a toleration cannot have value: true`},
 		{append(relays, "--set-json", `relay.tolerations=[{"key":"media","tolerationSeconds":"60"}]`), `relay.tolerations: a toleration cannot have tolerationSeconds: "60"`},
 		{append(relays, "--set-json", `relay.tolerations=[{"taint":"media"}]`), `relay.tolerations: a toleration cannot have taint: "media"`},
+		{append(relays, "--set-json", `relay.tolerations=[{"key":"media","operator":"Exists","value":"x"}]`), `relay.tolerations: {"key":"media","operator":"Exists","value":"x"} has operator Exists, which takes no value`},
+		{append(relays, "--set-json", `relay.tolerations=[{"value":"x"}]`), `relay.tolerations: {"value":"x"} has no key, which needs operator Exists`},
+		{append(relays, "--set-json", `relay.tolerations=[{"key":"media","tolerationSeconds":0}]`), `relay.tolerations: {"key":"media","tolerationSeconds":0} has tolerationSeconds, which needs effect NoExecute`},
+		{append(relays, "--set-json", `relay.tolerations=[{"key":"media","effect":"NoSchedule","tolerationSeconds":60}]`), "has tolerationSeconds, which needs effect NoExecute"},
 		{append(relays, "--set", "relay.resources=1"), "relay.resources takes only requests and limits, not 1"},
 		{append(relays, "--set", "relay.resources.request.cpu=1"), `relay.resources takes only requests and limits, not {"request":{"cpu":1},"requests":`},
 		{append(relays, "--set", "relay.resources.limits=1"), "relay.resources.limits must name resources, not 1"},
@@ -208,6 +212,8 @@ func TestInstallGuards(t *testing.T) {
 	// Limits equal to the default requests, written another way.
 	mustRender(t, append(relays, "--set-json", `relay.resources.limits={"cpu":0.1,"memory":"0.125Gi"}`,
 		"--set-json", `relay.tolerations=[{"operator":"Exists"},{"key":"media","operator":"Equal","value":"true","effect":"NoExecute","tolerationSeconds":1000000}]`)...)
+	// A null is a field that is not set.
+	mustRender(t, append(relays, "--set-json", `relay.tolerations=[{"key":"media","operator":null,"value":null,"effect":null,"tolerationSeconds":null}]`)...)
 	if _, err := render(t, "--kube-version", "v1.37.0"); err != nil {
 		t.Errorf("render for Kubernetes v1.37.0: %v", err)
 	}
