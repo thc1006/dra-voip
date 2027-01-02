@@ -419,7 +419,7 @@ wait "$placing_a"`, "GATEFAULT_CASE=M10", "GATEFAULT_VARIANT=sigterm", "G3_PURPO
 }
 
 // X of a formal planned run starts 6.9 s before a round of R's node, the
-// last of which node_log has. A relay whose Pod is deleted drains at once.
+// last of which wrote a heartbeat. A relay whose Pod is deleted drains at once.
 func TestLabM10Round(t *testing.T) {
 	formal := []string{"GATEFAULT_CASE=M10", "G3_PURPOSE=formal", "G3_SERIES=2", "G3_ATTEMPT=3", "G3_SEED=5"}
 	for _, tc := range []struct{ variant, now, want string }{
@@ -429,8 +429,9 @@ func TestLabM10Round(t *testing.T) {
 	} {
 		out := t.TempDir()
 		b, _, err := labRun(t, out, `node_log() {
-  echo 'dravoip-event {"realtime":999999995000000000,"kind":"external-lock"}'
-  echo 'dravoip-event {"realtime":1000000000000000000,"kind":"external-lock"}'
+  echo 'dravoip-event {"realtime":999999990000000000,"kind":"external-lock","data":{"heldNs":1,"holder":"heartbeat","waitNs":0}}'
+  echo 'dravoip-event {"realtime":1000000000000000000,"kind":"external-lock","data":{"heldNs":1,"holder":"heartbeat","waitNs":0}}'
+  echo 'dravoip-event {"realtime":1000000000700000000,"kind":"external-lock","data":{"heldNs":1,"holder":"SyncTightenings","waitNs":0}}'
   echo 'dravoip-event {"realtime":1000000001000000000,"kind":"unprepare"}'
 }
 date() { echo "$NOW"; }
@@ -443,7 +444,7 @@ x_start 1
 		}
 	}
 	b, _, err := labRun(t, t.TempDir(), "node_log() { :; }\nplacing_a=1\nx_start 1", append(formal, "GATEFAULT_VARIANT=planned")...)
-	if err == nil || !strings.Contains(b, "worker-a's node logged no round") {
+	if err == nil || !strings.Contains(b, "worker-a's node logged no heartbeat") {
 		t.Errorf("X without a round in the node's log: %v, want its fail:\n%s", err, b)
 	}
 }

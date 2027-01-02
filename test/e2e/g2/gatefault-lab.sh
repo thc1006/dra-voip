@@ -96,12 +96,12 @@ call_await() {
 }
 
 # round_wait waits until an X that starts now has its offer at R's gate
-# 4.2 s before a round of R's node, which logs external-lock in each. The
-# offer came 2.7 s after x-ready in two runs.
+# 4.2 s before one of the rounds 5 s apart of R's node, which alone write a
+# heartbeat. The offer came 2.7 s after x-ready in two runs.
 round_wait() {
   local at left
-  at=$(node_log "$worker" --tail=200 | sed -n 's/.*"realtime":\([0-9]*\),"kind":"external-lock".*/\1/p' | tail -n 1)
-  [[ -n $at ]] || fail "$worker's node logged no round"
+  at=$(node_log "$worker" --tail=200 | sed -n 's/.*"realtime":\([0-9]*\),"kind":"external-lock".*"holder":"heartbeat".*/\1/p' | tail -n 1)
+  [[ -n $at ]] || fail "$worker's node logged no heartbeat"
   left=$((5000000000 - ($(date +%s%N) - at + 6900000000) % 5000000000))
   sleep "$(printf '%d.%09d' $((left / 1000000000)) $((left % 1000000000)))"
 }
