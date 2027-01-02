@@ -19,6 +19,7 @@ package plan
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"os"
@@ -388,6 +389,56 @@ func TestEnforceDefaultOwnFileChanged(t *testing.T) {
 	}
 	if got, err := enforceDefault(root, "ac.yaml", start); err == nil || !strings.Contains(err.Error(), "ps.yaml changed after kube-apiserver started") {
 		t.Errorf("%q, %v, want an error that ps.yaml changed", got, err)
+	}
+}
+
+// Each link in the path of the configuration counts as the file does, a
+// directory does not.
+func TestEnforceDefaultChanged(t *testing.T) {
+	for _, c := range []struct{ config, renamed, want string }{
+		{"/link.yaml", "link.yaml", "link.yaml changed after"},
+		{"/link.yaml", "conf/ac.yaml", "link.yaml changed after"},
+		{"/dir/ac.yaml", "dir", "dir/ac.yaml changed after"},
+		{"/conf/ac.yaml", "conf", "<nil>"},
+	} {
+		root := t.TempDir()
+		conf, dir := filepath.Join(root, "conf"), filepath.Join(root, "dir")
+		if err := errors.Join(os.Mkdir(conf, 0o700), os.WriteFile(filepath.Join(conf, "ps.yaml"), []byte("defaults: {enforce: baseline}\n"), 0o600),
+			os.WriteFile(filepath.Join(conf, "ac.yaml"), []byte("plugins:\n- name: PodSecurity\n  path: /conf/ps.yaml\n"), 0o600),
+			os.Symlink("conf/ac.yaml", filepath.Join(root, "link.yaml")), os.Symlink("conf", dir)); err != nil {
+			t.Fatal(err)
+		}
+		start := changeTime(t, dir)
+		if got, err := enforceDefault(root, c.config, start); got != "baseline" || err != nil {
+			t.Errorf("%s: %q, %v before the change, want baseline", c.config, got, err)
+		}
+		renameAfter(t, filepath.Join(root, c.renamed), start)
+		if got, err := enforceDefault(root, c.config, start); !strings.Contains(fmt.Sprint(err), c.want) {
+			t.Errorf("%s, %s renamed: %q, %v, want %s", c.config, c.renamed, got, err, c.want)
+		}
+	}
+}
+
+func changeTime(t *testing.T, path string) time.Time {
+	t.Helper()
+	var st unix.Stat_t
+	if err := unix.Lstat(path, &st); err != nil {
+		t.Fatal(err)
+	}
+	return time.Unix(st.Ctim.Unix())
+}
+
+// renameAfter renames path away and back until its change time, which may
+// lag the clock by a tick, is after start.
+func renameAfter(t *testing.T, path string, start time.Time) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); !changeTime(t, path).After(start); {
+		if err := errors.Join(os.Rename(path, path+".old"), os.Rename(path+".old", path)); err != nil {
+			t.Fatal(err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: no change time after %v", path, start)
+		}
 	}
 }
 
