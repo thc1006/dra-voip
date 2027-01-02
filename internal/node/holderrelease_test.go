@@ -298,6 +298,47 @@ func TestAnswerHolderReleaseForbidden(t *testing.T) {
 	}
 }
 
+// The claims are read in pages: a claim on a later page refuses, and a page
+// that fails leaves the HolderRelease for the next round.
+func TestAnswerHolderReleasePages(t *testing.T) {
+	for _, c := range []struct {
+		name, last, result string
+		failed             bool
+	}{
+		{name: "claim on the last page", last: testUID, result: "Refused"},
+		{name: "claim on no page", last: otherUID, result: "Cleared"},
+		{name: "last page not read", failed: true},
+	} {
+		tn := newTestNode(t)
+		tn.prepared(t)
+		tn.writeCheckpoint(t)
+		kube := fake.NewClientset()
+		kube.PrependReactor("list", "resourceclaims", func(a k8stesting.Action) (bool, runtime.Object, error) {
+			opts := a.(k8stesting.ListActionImpl).ListOptions
+			if opts.Limit <= 0 {
+				t.Errorf("%s: a list without a limit", c.name)
+			}
+			switch {
+			case opts.Continue == "":
+				return true, &resourceapi.ResourceClaimList{ListMeta: metav1.ListMeta{Continue: "next"}, Items: []resourceapi.ResourceClaim{*testClaim(otherUID)}}, nil
+			case c.failed:
+				return true, nil, apierrors.NewResourceExpired("the continue token has expired")
+			}
+			return true, &resourceapi.ResourceClaimList{Items: []resourceapi.ResourceClaim{*testClaim(c.last)}}, nil
+		})
+		name := tn.hrs.ask("worker-a", testUID)
+		if err := tn.AnswerHolderReleases(t.Context(), kube); (err != nil) != c.failed {
+			t.Errorf("%s: %v", c.name, err)
+		}
+		if got := tn.hrs.status(name); got.Result != c.result {
+			t.Errorf("%s: status %+v, want %q", c.name, got, c.result)
+		}
+		if b := tn.block(t); (b.ClaimUID == "") != (c.result == "Cleared") {
+			t.Errorf("%s: block %+v", c.name, b)
+		}
+	}
+}
+
 // A HolderRelease with a result is not checked again, even once its
 // checks would pass.
 func TestAnswerHolderReleaseAnswered(t *testing.T) {
