@@ -18,11 +18,9 @@ package sip
 
 import (
 	"bytes"
+	"crypto/md5"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -36,29 +34,39 @@ func TestNG15Lost(t *testing.T) {
 	good, queries, _ := m19Run(t)
 	id := queries[0].CallID
 	_, offer := good.offers()
-	early := good
-	at := func(after time.Duration, from, to string) Run {
-		r := early
-		r.Bridge = slices.Clone(r.Bridge)
-		for i, u := range r.Bridge {
-			if bytes.Contains(u.Payload, []byte(rollbackCall)) {
-				r.Bridge[i].At, r.Bridge[i].Payload = offer.Add(after), bytes.Replace(u.Payload, []byte(from), []byte(to), 1)
-			}
+	drop(&good, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte(rollbackCall)) })
+	relay := good.Bridge[slices.IndexFunc(good.Bridge, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte("-2-c-ro")) })].Dst
+	// ng is a request of Kamailio for the re-INVITE with CSeq cseq, 4 s after
+	// its offer, and the relay's reply result, if any, 1 ms later.
+	cookie := 1000
+	ng := func(cmd, cseq, suffix, epoch, result string) []capture.UDP {
+		cookie++
+		call := id
+		if suffix == "-rb" {
+			call = rollbackCall + id
 		}
+		q := ngDatagram(cookie, kamNG, relay, "command", cmd, "call-id", call, "dra-relay-epoch", epoch,
+			"dra-request-id", fmt.Sprintf("%x-%s-c%s", md5.Sum([]byte(id)), cseq, suffix))
+		q.At = offer.Add(4 * time.Second)
+		if result == "" {
+			return []capture.UDP{q}
+		}
+		return []capture.UDP{q, {At: q.At.Add(time.Millisecond), Src: relay, Dst: kamNG, Payload: fmt.Appendf(nil, "c%d d6:result%d:%se", cookie, len(result), result)}}
+	}
+	with := func(udps ...[]capture.UDP) Run {
+		r, more := good, slices.Concat(udps...)
+		r.Bridge = append(slices.Clone(good.Bridge), more...)
+		r.BridgeStats.Frames += len(more)
+		r.BridgeStderr = tcpdumpStderr(r.BridgeStats.Frames, r.BridgeStats.Frames, 0)
 		slices.SortStableFunc(r.Bridge, func(x, y capture.UDP) int { return x.At.Compare(y.At) })
 		return r
 	}
-	drop(&good, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte(rollbackCall)) })
-	restored := good
-	i := slices.IndexFunc(good.Bridge, func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte("-2-c-ro")) })
-	restore := good.Bridge[i]
-	restore.At, restore.Payload = offer.Add(4*time.Second), append([]byte("x"), bytes.Replace(restore.Payload, []byte("-2-c-ro"), []byte("-2-c-xo"), 1)...)
-	restored.Bridge = append(slices.Clone(good.Bridge), restore)
-	restored.BridgeStats.Frames++
-	restored.BridgeStderr = tcpdumpStderr(restored.BridgeStats.Frames, restored.BridgeStats.Frames, 0)
-	slices.SortStableFunc(restored.Bridge, func(x, y capture.UDP) int { return x.At.Compare(y.At) })
-	cut := good
-	cut.BridgeStderr = ""
+	cut := func(r Run) Run { r.BridgeStderr = ""; return r }
+	rollback := ng("query", "2", "-rb", "ep-1", "ok")
+	refused, stale := ng("query", "2", "-rb", "ep-1", "error"), ng("query", "2", "-rb", "ep-9", "error")
+	restoreOffer, restoreAnswer := ng("offer", "2", "-xo", "ep-1", "ok"), ng("answer", "2", "-xa", "ep-1", "ok")
+	early := slices.Clone(rollback)
+	early[0].At, early[1].At = offer.Add(20*time.Millisecond), offer.Add(21*time.Millisecond)
 	pod := func(restarts int32) (p corev1.Pod) {
 		p.UID, p.Status.Conditions = "u1", []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
 		p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "kamailio", RestartCount: restarts,
@@ -69,40 +77,36 @@ func TestNG15Lost(t *testing.T) {
 	restart, ended := Restart{Before: pod(0), After: pod(1), Deleted: offer.Add(5 * time.Millisecond)}, offer.Add(6*time.Millisecond)
 	before, none := restart, restart
 	before.Deleted, none.After = offer.Add(-time.Millisecond), pod(0)
-	const up = "0(1) INFO: <script>: G2-READY\n"
 	for _, tc := range []struct {
 		name    string
 		run     Run
 		restart Restart
 		ended   time.Time
-		log     string
 		want    string // ng15-undone, ng15-block and ng15-restart
 	}{
-		{"nothing done", good, restart, ended, up, "fail holds holds"},
-		{"rolled back", at(4*time.Second, "", ""), restart, ended, up, "holds holds holds"},
-		{"rolled back before the new container", early, restart, ended, up, "void holds void"},
-		{"another re-INVITE rolled back", at(4*time.Second, "-2-c-rb", "-9-c-rb"), restart, ended, up, "fail holds holds"},
-		{"restored", restored, restart, ended, up, "holds holds holds"},
-		{"logged", good, restart, ended, up + unknownLine(7, id), "holds holds holds"},
-		{"another call logged", good, restart, ended, up + unknownLine(7, "other"), "fail holds holds"},
-		{"nothing in a cut capture", cut, restart, ended, up, "void holds holds"},
-		{"stopped before the offer", good, before, ended, up, "void holds void"},
-		{"ended after the refusal", good, restart, offer.Add(time.Second), up, "void holds void"},
-		{"not restarted", good, none, ended, up, "void holds void"},
+		{"nothing done", good, restart, ended, "fail holds holds"},
+		{"rolled back", with(rollback), restart, ended, "holds holds holds"},
+		{"rolled back before the new container", with(early), restart, ended, "void holds void"},
+		{"another re-INVITE rolled back", with(ng("query", "9", "-rb", "ep-1", "ok")), restart, ended, "fail holds holds"},
+		{"a rollback without a reply", with(rollback[:1]), restart, ended, "fail holds holds"},
+		{"a refused rollback", with(refused), restart, ended, "fail holds holds"},
+		{"a rollback with another epoch", with(stale), restart, ended, "fail holds holds"},
+		{"a rollback with another epoch and a restore", with(stale, restoreOffer, restoreAnswer), restart, ended, "fail holds holds"},
+		{"a rollback with another epoch in a cut capture", cut(with(stale)), restart, ended, "fail holds holds"},
+		{"restored", with(refused, restoreOffer, restoreAnswer), restart, ended, "holds holds holds"},
+		{"a restore without its answer", with(refused, restoreOffer), restart, ended, "fail holds holds"},
+		{"a restore whose offer is refused", with(ng("offer", "2", "-xo", "ep-1", "error"), restoreAnswer), restart, ended, "fail holds holds"},
+		{"nothing in a cut capture", cut(good), restart, ended, "void holds holds"},
+		{"stopped before the offer", good, before, ended, "void holds void"},
+		{"ended after the refusal", good, restart, offer.Add(time.Second), "void holds void"},
+		{"not restarted", good, none, ended, "void holds void"},
 	} {
-		if obs := NG15Lost(tc.run, tc.restart, tc.ended, tc.log); resultsOf(obs) != tc.want {
+		if obs := NG15Lost(tc.run, tc.restart, tc.ended); resultsOf(obs) != tc.want {
 			t.Errorf("%s: %s, want %s: %+v", tc.name, resultsOf(obs), tc.want, obs)
 		}
 	}
 	const sha = "d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae"
-	dir := t.TempDir()
-	if obs, _, err := ReadNG15Lost(dir, sha, "g0b"); err != nil || resultsOf(obs) != "void void void" {
+	if obs, _, err := ReadNG15Lost(t.TempDir(), sha, "g0b"); err != nil || resultsOf(obs) != "void void void" {
 		t.Errorf("an empty directory: %s, %v; want every row void", kinds(obs), err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, kamailioLog), []byte(up+" 7(12) ERR"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if obs, _, err := ReadNG15Lost(dir, sha, "g0b"); err != nil || !strings.Contains(fmt.Sprint(obs[0].Reasons), "without a newline") {
-		t.Errorf("a cut log of Kamailio: %+v, %v; want it named", obs, err)
 	}
 }

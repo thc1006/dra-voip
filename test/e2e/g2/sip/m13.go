@@ -297,30 +297,36 @@ func restoreReplies(reqs []ngstream.Message, records []journal.Record, udps []ca
 		if !strings.HasSuffix(id, "-xo") && !strings.HasSuffix(id, "-xa") {
 			continue
 		}
-		var results []string
+		var got []string
 		for _, j := range records {
 			if j.Kind == journal.Reply && j.ID == id {
-				results = append(results, j.Result)
+				got = append(got, j.Result)
 			}
 		}
-		for _, u := range udps {
-			cookie, rest, _ := bytes.Cut(u.Payload, []byte(" "))
-			if u.Src != relay || string(cookie) != q.Cookie {
-				continue
-			}
-			v, _, _ := offline.DecodeBencode(rest, 0)
-			d, _ := v.(map[string]any)
-			if result, ok := d["result"].(string); ok {
-				results = append(results, result)
-			}
-		}
-		if i := slices.IndexFunc(results, func(s string) bool { return s != "ok" }); i >= 0 {
-			fails = append(fails, fmt.Sprintf("the relay answered the %s %s with %q, want ok", ngString(q, "command"), id, results[i]))
-		} else if len(results) == 0 {
+		got = append(got, ngResults(q, udps, relay)...)
+		if i := slices.IndexFunc(got, func(s string) bool { return s != "ok" }); i >= 0 {
+			fails = append(fails, fmt.Sprintf("the relay answered the %s %s with %q, want ok", ngString(q, "command"), id, got[i]))
+		} else if len(got) == 0 {
 			missing = append(missing, fmt.Sprintf("no reply of the relay to the %s %s", ngString(q, "command"), id))
 		}
 	}
 	return fails, missing
+}
+
+// ngResults returns the results of relay's replies to q in udps.
+func ngResults(q ngstream.Message, udps []capture.UDP, relay netip.AddrPort) (got []string) {
+	for _, u := range udps {
+		cookie, rest, _ := bytes.Cut(u.Payload, []byte(" "))
+		if u.Src != relay || string(cookie) != q.Cookie {
+			continue
+		}
+		v, _, _ := offline.DecodeBencode(rest, 0)
+		d, _ := v.(map[string]any)
+		if result, ok := d["result"].(string); ok {
+			got = append(got, result)
+		}
+	}
+	return got
 }
 
 // deleted returns why reqs, the NG requests of a call to its relay, hold
