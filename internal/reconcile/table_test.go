@@ -183,6 +183,18 @@ func TestRows5To7(t *testing.T) {
 			l.Incarnation = 1
 			e.WriterIncarnation = 1
 		}, 7},
+		{"transferred to an owner older than an unfinished initialization", func(l *Local, e *External) {
+			l.HasRecord, l.Incarnation = false, 3
+			e.WriterIncarnation = 1
+		}, 2},
+		{"the same with an unacked conflict", func(l *Local, e *External) {
+			l.HasRecord, l.Incarnation = false, 3
+			e.WriterIncarnation, e.UnackedConflicts = 1, 1
+		}, 2},
+		{"the same on another machine", func(l *Local, e *External) {
+			l.HasRecord, l.Incarnation, l.MachineUUID = false, 3, otherMachine
+			e.WriterIncarnation = 1
+		}, 3},
 		{"rows 4 and 5", func(l *Local, e *External) {
 			sent(l, e)
 			e.UnackedConflicts = 1
