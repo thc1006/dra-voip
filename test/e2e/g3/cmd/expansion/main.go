@@ -76,11 +76,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
 	}
-	var e struct {
-		g3.Expansion
-		Probes []g3.Probe `json:"probes,omitempty"`
-		Gaps   []g3.Gap   `json:"gaps,omitempty"`
-	}
+	var e g3.ExpansionFile
 	switch {
 	case kubevoip:
 		e.Expansion, err = g3.ReadKubeVoIPExpansion(fs.Arg(0), fs.Arg(1), *replica)
@@ -89,22 +85,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	default:
 		e.Expansion, err = g3.ReadExpansion(fs.Arg(0), fs.Arg(1))
 	}
-	var perr, gerr error
-	if err == nil && media != nil {
-		e.Probes, perr = g3.ReadProbes(fs.Arg(0))
-		e.AddProbes(e.Probes, *media)
-	}
-	if err == nil && *call != "" {
-		if e.Accepted.IsZero() {
-			gerr = errors.New("no gaps of the call: the watches do not show the request")
-		} else {
-			e.Gaps, gerr = g3.CallGaps(filepath.Join(fs.Arg(0), *call), e.Accepted)
-		}
-	}
 	if err == nil {
-		err = json.NewEncoder(stdout).Encode(e)
+		err = e.ReadCalls(fs.Arg(0), media, *call)
+		err = errors.Join(json.NewEncoder(stdout).Encode(e), err)
 	}
-	err = errors.Join(err, perr, gerr)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1
