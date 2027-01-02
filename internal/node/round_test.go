@@ -305,7 +305,7 @@ func TestReconcileRoundHeartbeatOfCopy(t *testing.T) {
 			cancel()
 		}
 		return nil
-	}, func() (time.Duration, bool) { return 0, false })
+	}, func() (time.Duration, bool) { return 0, false }, nil)
 	if tn.api.eo.Status.WriteID == before.WriteID {
 		t.Fatal("the heartbeat did not change the writeID")
 	}

@@ -40,15 +40,20 @@ const minGap = time.Second
 // It also runs a round, without a heartbeat, once the time that wait
 // returns has passed, if wait returns true. That round starts at least
 // minGap, and as long as the last round took, after the last one's end.
-func (r *Reconciler) Periodic(ctx context.Context, period time.Duration, round func(context.Context) error, wait func() (time.Duration, bool)) error {
+// A receive from wake asks wait again, and can only bring that round on.
+func (r *Reconciler) Periodic(ctx context.Context, period time.Duration, round func(context.Context) error, wait func() (time.Duration, bool), wake <-chan struct{}) error {
 	t := r.Clock.NewTicker(period)
 	defer t.Stop()
 	var now, beat time.Time
-	var took time.Duration // by the last round
+	var took time.Duration   // by the last round
+	var due <-chan time.Time // nil, or receives at next
+	var next time.Time
 	for {
-		var due <-chan time.Time
 		if left, ok := wait(); ok {
-			due = r.Clock.After(max(left, minGap, took))
+			left = max(left, minGap, took)
+			if at := r.Clock.Now().Add(left); due == nil || at.Before(next) {
+				due, next = r.Clock.After(left), at
+			}
 		}
 		tick := false
 		select {
@@ -57,7 +62,10 @@ func (r *Reconciler) Periodic(ctx context.Context, period time.Duration, round f
 		case now = <-t.C():
 			tick = true
 		case <-due:
+		case <-wake:
+			continue
 		}
+		due = nil
 		start := r.Clock.Now()
 		if err := r.SyncTightenings(ctx); err != nil {
 			r.Log.Warn("tightenings not synced", "record", r.Name, "err", err)

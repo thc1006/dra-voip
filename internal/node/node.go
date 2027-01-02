@@ -93,6 +93,8 @@ type Node struct {
 	// have lost its last commit, until row 13 isolates the record; "" for
 	// none.
 	lostCommit string
+	// cleaning, if set, gets a value when a block went to Cleaning; Run sets it.
+	cleaning chan struct{}
 	// publishTainted publishes the blocks and waits for block's taint; Run sets it.
 	publishTainted func(ctx context.Context, block string) error
 	// publishTaints publishes the blocks' new taints only; Run sets it.
@@ -201,8 +203,14 @@ func (n *Node) commitBlockState(ctx context.Context, block string, f func(*ledge
 	if err != nil || to == from {
 		return err
 	}
-	if to == "Quarantined" {
+	switch to {
+	case "Quarantined":
 		n.forgetUnstored(block)
+	case "Cleaning":
+		select {
+		case n.cleaning <- struct{}{}:
+		default:
+		}
 	}
 	_ = n.Events.Record("block-state", map[string]string{"block": block, "from": from, "to": to})
 	n.observeStateTime(before, to, at)

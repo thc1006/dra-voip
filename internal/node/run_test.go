@@ -2546,6 +2546,23 @@ func TestRunLeavesEndedWait(t *testing.T) {
 	}
 }
 
+// A block that an Unprepare frees between two periodic rounds is cleaned then.
+func TestRunCleansUnpreparedBlock(t *testing.T) {
+	setVar(t, &period, time.Hour)
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	r := startRun(t, tn)
+	r.devices(t, 1)
+	tn.mustPrepare(t)
+	if err := tn.unprepare(t, testUID); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.waitTaint(t, "Cooling"); got != "Cooling" {
+		t.Errorf("block shows %s, want Cooling", got)
+	}
+}
+
 // A SIGTERM while a cooled block's relaxation is at its CAS still commits
 // it, so that the next start does not find a relaxation that took effect
 // and was never committed.
