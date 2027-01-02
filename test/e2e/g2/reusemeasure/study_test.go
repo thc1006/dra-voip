@@ -34,7 +34,7 @@ import (
 
 func TestPlan(t *testing.T) {
 	var out, again bytes.Buffer
-	if err := errors.Join(run([]string{"plan", "9048"}, &out), run([]string{"plan", "9048"}, &again)); err != nil {
+	if err := errors.Join(run([]string{"plan", "9048"}, &out, io.Discard), run([]string{"plan", "9048"}, &again, io.Discard)); err != nil {
 		t.Fatal(err)
 	}
 	if out.String() != again.String() {
@@ -64,8 +64,8 @@ func TestPlan(t *testing.T) {
 }
 
 func TestUsage(t *testing.T) {
-	for _, args := range [][]string{{}, {"plan"}, {"plan", "x"}, {"plan", "1", "2"}, {"read"}, {"x", "1"}} {
-		if err := run(args, io.Discard); !errors.Is(err, errUsage) {
+	for _, args := range [][]string{{}, {"plan"}, {"plan", "x"}, {"plan", "1", "2"}, {"read"}, {"x", "1"}, {"watch", "d"}, {"watch", "-node=n", "-block=b", "-kubeconfig=k"}} {
+		if err := run(args, io.Discard, io.Discard); !errors.Is(err, errUsage) {
 			t.Errorf("run(%q) = %v, want the usage", args, err)
 		}
 	}
@@ -118,7 +118,7 @@ func TestCompare(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := run([]string{"compare", dir}, &out); err != nil {
+	if err := run([]string{"compare", dir}, &out, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	var c comparison
