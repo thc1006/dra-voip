@@ -276,14 +276,16 @@ func auditSummary(a g1.Attempt, dir string, check []byte) (g1.Summary, error) {
 
 // oneBuild fails unless all runs of c in the evidence are of commit, or of
 // the first run's when it is empty, and each variant had the same images in
-// every attempt, each with an ID. Two variants may differ in their images.
+// every attempt, each with an ID. Two variants may differ in their images, and
+// a run that is INVALID for c and for each case in Also may lack some.
 func oneBuild(c g3.Case, commit runjson.Commit, evidence []string) error {
-	images := map[string][]string{} // by variant, in the first attempt
-	for n, dir := range evidence {
+	images := map[string][]string{} // by variant, in its first run that is valid for a case
+	for _, dir := range evidence {
 		for _, v := range c.Variants {
 			var r struct {
 				Commits runjson.Commits
 				Build   struct{ Images []runjson.Image }
+				Verdict runjson.Verdict
 			}
 			vdir := filepath.Join(dir, c.ID, v.Name)
 			if err := g2.ReadJSON(vdir, "run.json", &r); err != nil {
@@ -294,6 +296,17 @@ func oneBuild(c g3.Case, commit runjson.Commit, evidence []string) error {
 			}
 			if commit == "" || r.Commits.Test != commit {
 				return fmt.Errorf("%s is of commit %q, not %q", vdir, r.Commits.Test, commit)
+			}
+			valid := r.Verdict.Value != "INVALID"
+			for _, x := range v.Also {
+				var other struct{ Verdict runjson.Verdict }
+				if err := g2.ReadJSON(filepath.Join(dir, c.ID, "also", x, v.Name), "run.json", &other); err != nil {
+					return err
+				}
+				valid = valid || other.Verdict.Value != "INVALID"
+			}
+			if !valid {
+				continue
 			}
 			var ids []string
 			for _, i := range r.Build.Images {
@@ -306,11 +319,11 @@ func oneBuild(c g3.Case, commit runjson.Commit, evidence []string) error {
 				return fmt.Errorf("%s lists no image", vdir)
 			}
 			slices.Sort(ids)
-			if n == 0 {
+			if _, ok := images[v.Name]; !ok {
 				images[v.Name] = ids
 			}
 			if !slices.Equal(ids, images[v.Name]) {
-				return fmt.Errorf("%s has the images %q, the first attempt %q", vdir, ids, images[v.Name])
+				return fmt.Errorf("%s has the images %q, the first valid run %q", vdir, ids, images[v.Name])
 			}
 		}
 	}

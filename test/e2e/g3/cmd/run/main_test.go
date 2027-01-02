@@ -54,6 +54,9 @@ func TestUsage(t *testing.T) {
 		{"audit-series", "M17", "1", "2"},
 		{"audit-series", "NG04", "1", "2", "3"},
 		{"audit-series", "B02", "1", "2", "3"},
+		{"audit-pairs"},
+		{"audit-pairs", "B02"},
+		{"audit-pairs", "M17", "1"},
 		{"audit-series", "-attempt=1", "M17", "1", "2", "3"},
 	} {
 		if got := run(t.Context(), args, io.Discard, io.Discard); got != 2 {

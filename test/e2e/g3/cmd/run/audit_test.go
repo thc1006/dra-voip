@@ -244,6 +244,37 @@ func TestAuditSeriesJudges(t *testing.T) {
 	wantNone(t, dirs, "verdict than run.json")
 }
 
+// Attempt 2 of listen has another image or one without an ID, which only a run
+// that is INVALID for M17 and NG04 may have.
+func TestAuditSeriesImages(t *testing.T) {
+	once := [3]runjson.JudgmentResult{"holds", "void", "holds"}
+	for _, tc := range []struct {
+		name      string
+		m17, ng04 [3]runjson.JudgmentResult
+		id        string
+		out, err  string
+	}{
+		{"valid for both", hold, hold, "sha256:other", "", "has the images"},
+		{"valid for NG04", once, hold, "sha256:other", "", "has the images"},
+		{"valid for M17", hold, once, "sha256:other", "", "has the images"},
+		{"valid for NG04, without an ID", once, hold, "", "", "without an ID"},
+		{"valid for neither", once, once, "", "M17 series 2: INVALID [\"PASS\" \"INVALID\" \"PASS\"]\nNG04 series 2: INVALID [\"PASS\" \"INVALID\" \"PASS\"]\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dirs := formalM17(t, oneHead, tc.m17, tc.ng04)
+			dir := filepath.Join(dirs[1], "M17")
+			for _, d := range []string{dir, filepath.Join(dir, "also", "NG04")} {
+				rewrite(t, d, `"id": "sha256:1"`, `"id": "`+tc.id+`"`, "listen/run.json", "series-2-attempt-2.json", "SHA256SUMS")
+			}
+			var out, diag strings.Builder
+			code := run(t.Context(), append([]string{"audit-series", "-series=2", "M17"}, dirs...), &out, &diag)
+			if code != 1 || out.String() != tc.out || !strings.Contains(diag.String(), tc.err) {
+				t.Errorf("exit status %d, %q and %q, want 1, %q and %q", code, out.String(), diag.String(), tc.out, tc.err)
+			}
+		})
+	}
+}
+
 // Two attempts with the same seed have the same plan, but the runs in also
 // have to be those of the attempt.
 func TestAuditSeriesOtherAlso(t *testing.T) {
@@ -345,7 +376,7 @@ func TestSameImages(t *testing.T) {
 			dir := filepath.Join(root, strconv.Itoa(i))
 			evidence = append(evidence, dir)
 			for name, images := range map[string]string{"one": a, "two": two} {
-				files[filepath.Join(dir, "T00", name, "run.json")] = `{"commits": {"test": "c0ffee"}, "build": {"images": [` + images + `]}}`
+				files[filepath.Join(dir, "T00", name, "run.json")] = `{"commits": {"test": "c0ffee"}, "build": {"images": [` + images + `]}, "verdict": {"value": "PASS"}}`
 			}
 		}
 		labfake.WriteFiles(t, files)
