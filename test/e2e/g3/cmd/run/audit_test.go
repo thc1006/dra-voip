@@ -39,7 +39,7 @@ import (
 
 // recordLab is a Look that records all a summary asks of a run on the lab.
 func recordLab(_ context.Context, r *g1.VariantRun, _ string) error {
-	r.Build.Images = []runjson.Image{{Name: "dra-voip-node"}, {Name: "voip-controller"}}
+	r.Build.Images = []runjson.Image{{Name: "dra-voip-node", ID: "sha256:1"}, {Name: "voip-controller", ID: "sha256:2"}}
 	r.DRAVoIP.WitnessSource = map[string][]string{"dra-voip-node": {"none"}, "voip-controller": {"none"}}
 	r.Cluster = json.RawMessage(`{"nodeImage": {"notApplicable": "lab"}, "nodes": [{"name": "cp", "controlPlane": true}]}`)
 	return nil
@@ -300,7 +300,7 @@ func TestOneCommit(t *testing.T) {
 			if i == other {
 				commit = "decade"
 			}
-			files[filepath.Join(dir, "T00", c.Variants[i%2].Name, "run.json")] = `{"commits": {"test": "` + commit + `"}}`
+			files[filepath.Join(dir, "T00", c.Variants[i%2].Name, "run.json")] = `{"commits": {"test": "` + commit + `"}, "build": {"images": [{"name": "a", "id": "sha256:1"}]}}`
 			if i%2 == 0 {
 				evidence = append(evidence, dir)
 			}
@@ -314,7 +314,13 @@ func TestOneCommit(t *testing.T) {
 
 // Each variant has the same images in every attempt.
 func TestSameImages(t *testing.T) {
-	const a, a2, b = `{"name": "a", "id": "sha256:1"}`, `{"name": "a", "id": "sha256:2"}`, `{"name": "b", "id": "sha256:3"}`
+	const (
+		a    = `{"name": "a", "ref": "r1", "id": "sha256:1"}`
+		a2   = `{"name": "a", "ref": "r1", "id": "sha256:2"}`
+		ref2 = `{"name": "a", "ref": "r2", "id": "sha256:1"}`
+		b    = `{"name": "b", "ref": "r3", "id": "sha256:3"}`
+		noID = `{"name": "a", "ref": "r1"}`
+	)
 	c := g3.Case{ID: "T00", Variants: []g3.Variant{{Name: "one"}, {Name: "two"}}}
 	for _, tc := range []struct {
 		name string
@@ -328,6 +334,9 @@ func TestSameImages(t *testing.T) {
 		{"another ID in attempt 1", [3]string{a2, a, a}, false},
 		{"one more in attempt 3", [3]string{a, a, a + "," + b}, false},
 		{"none in attempt 3", [3]string{a, a, ""}, false},
+		{"another ref in attempt 2", [3]string{a, ref2, a}, false},
+		{"none in any attempt", [3]string{}, false},
+		{"without an ID in any attempt", [3]string{noID, noID, noID}, false},
 	} {
 		root := t.TempDir()
 		var evidence []string
