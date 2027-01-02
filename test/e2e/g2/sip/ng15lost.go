@@ -59,6 +59,7 @@ func ReadNG15Lost(dir, sha, env string) ([]g1.Observation, []string, error) {
 // restore, sent with the call's claim and epoch: else the relay keeps the
 // rejected offer. A rollback or restore from before the new container started
 // is the old Kamailio's, which had the transaction, and voids the run.
+// ng15-media holds if the UAs hear each other from then on.
 func NG15Lost(r Run, s Restart, ended time.Time) []g1.Observation {
 	const kase = "ng15"
 	_, cs, c := r.setUp(m13Length)
@@ -101,7 +102,7 @@ func NG15Lost(r Run, s Restart, ended time.Time) []g1.Observation {
 	if c.Lost != "" {
 		voids = append(voids, c.Lost)
 	}
-	var done [3]bool // the relay took the rollback, the restore's offer and its answer
+	var done [3]time.Time // the relay's ok to the rollback, and to the restore's offer and answer
 	for i, qs := range undos {
 		for _, q := range qs {
 			for _, key := range []string{"dra-claim-uid", "dra-relay-epoch"} {
@@ -109,16 +110,54 @@ func NG15Lost(r Run, s Restart, ended time.Time) []g1.Observation {
 					fails = append(fails, fmt.Sprintf("the %s %s has %s %q, the call's offer %q", ngString(q, "command"), ngString(q, "dra-request-id"), key, got, c.Keys[key]))
 				}
 			}
-			done[i] = done[i] || slices.Contains(ngResults(q, r.Bridge, gate), "ok")
+			if slices.Contains(ngResults(q, r.Bridge, gate), "ok") {
+				done[i] = q.At
+			}
 		}
 	}
-	if !done[0] && (!done[1] || !done[2]) {
+	undone := done[0]
+	if undone.IsZero() && !done[1].IsZero() {
+		undone = done[2]
+	}
+	if undone.IsZero() {
 		missing = append(missing, "the relay keeps the rejected offer: it answered ok to no rollback and to no whole restore")
 	}
 	block, blockVoids := r.kept(c)
+	media, mediaVoids := r.heardAfter(undone)
 	return []g1.Observation{
 		judged(kase+"-undone", fails, missing, slices.Concat(void, voids)),
+		g1.NewObservation(kase+"-media", media, mediaVoids),
 		g1.NewObservation(kase+"-block", block, blockVoids),
 		g1.NewObservation(kase+"-restart", nil, void),
 	}
+}
+
+// heardAfter returns why r's UAs did not hear each other from a second after
+// at, by the bridge capture's clock, to a second before ua-a hung up or was
+// stopped.
+func (r Run) heardAfter(at time.Time) (fails, voids []string) {
+	a, _ := r.Topology.UA(r.A.Name)
+	bye, ok := firstSIP(r.Bridge, netip.AddrPortFrom(a.IP, r.Topology.SIPPort), netip.AddrPortFrom(r.Topology.Kamailio.IP, r.Topology.SIPPort), r.callID(), requestOf("BYE"))
+	if at.IsZero() || !ok {
+		return nil, append(r.own(), "the bridge capture does not show when the media is due")
+	}
+	end := bye.At
+	if stop := r.A.Stopped; !stop.IsZero() && stop.Before(end) {
+		end = stop
+	}
+	length := r.lasted(end)
+	r = r.untilStop(length)
+	t0, _, c := r.setUp(length)
+	w, voids := r.span(c, t0, length)
+	if r.own() != nil {
+		return nil, voids
+	}
+	from := at.Add(time.Second + r.Clock)
+	for _, p := range []*window{&w.a, &w.b, &w.bridge} {
+		if p.from.Before(from) {
+			p.from = from
+		}
+	}
+	fails, more, _ := r.media(c, w)
+	return fails, append(voids, more...)
 }
