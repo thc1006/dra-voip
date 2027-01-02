@@ -379,6 +379,9 @@ func (n *Node) grant(ctx context.Context, body reconcile.Body) error {
 		}
 		return nil
 	})
+	if errors.Is(err, reconcile.ErrTable) {
+		n.freeze()
+	}
 	if err != nil {
 		return err
 	}
