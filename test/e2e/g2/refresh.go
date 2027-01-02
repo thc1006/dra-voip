@@ -40,6 +40,9 @@ import (
 // refreshFor is how long M15-P2's call lasts at least.
 const refreshFor = 10 * time.Minute
 
+// sessionInterval is the session interval of M15-P2's UAs (g0a.TimerArgs).
+const sessionInterval = 90 * time.Second
+
 // refresh is the kind of M15-P2's observation.
 const refresh = "m15-session-refresh"
 
@@ -143,8 +146,9 @@ func callRefresh(call string, r runjson.Run) g1.Observation {
 // the other UA and gets a 2xx, both with the session timers as they were
 // sent; Kamailio's SDP to a UA keeps the relay's address and port; and a UA
 // ends the call, not Kamailio. It is void for voids, when the capture may
-// have missed a message, and when the UAs agreed on no interval, did not
-// refresh by UPDATE within each one, or ended the call before refreshFor.
+// have missed a message, and when a 2xx has another interval than
+// sessionInterval, the UAs did not refresh by UPDATE within each one, or a
+// UA ended the call before refreshFor.
 func sessionRefresh(hops [2]sipHop, st capture.Stats, voids []string) g1.Observation {
 	voids = append(voids, lost(st)...)
 	var fails []string
@@ -174,7 +178,6 @@ func sessionRefresh(hops [2]sipHop, st capture.Stats, voids []string) g1.Observa
 	slices.SortStableFunc(sent, func(a, b txn) int { return a.at.Compare(b.at) })
 
 	var first, last time.Time
-	var interval time.Duration
 	for _, t := range sent {
 		p := relayed(t, hops, txns)
 		switch code := t.code(); {
@@ -196,31 +199,32 @@ func sessionRefresh(hops [2]sipHop, st capture.Stats, voids []string) g1.Observa
 				fails = append(fails, fmt.Sprintf("Kamailio got %q of %s with %v and sent it with %v", m[0].Start, t, in, out))
 			}
 		}
+		if got := expires(t.resp); got != sessionInterval {
+			void("the 2xx to %s has a session interval of %v, not %v", t, got, sessionInterval)
+		}
 		if first.IsZero() {
-			first, last, interval = t.answered, t.answered, expires(t.resp)
+			first, last = t.answered, t.answered
 			continue
 		}
 		if t.method() != "UPDATE" {
 			void("%s is not a refresh by UPDATE", t)
 		}
-		if gap := t.answered.Sub(last); interval > 0 && gap > interval {
-			void("%s came %v after the refresh before it, over the interval of %v", t, gap, interval)
+		if gap := t.answered.Sub(last); gap > sessionInterval {
+			void("%s came %v after the refresh before it, over the interval of %v", t, gap, sessionInterval)
 		}
 		last = t.answered
 	}
 	switch {
 	case first.IsZero():
 		void("no INVITE got a 2xx")
-	case interval == 0:
-		void("the UAs agreed on no session interval")
 	case bye.at.IsZero():
 		void("the capture has no BYE")
 	case !bye.fromUA:
 		absent("Kamailio ended the call %v after its 2xx", bye.at.Sub(first))
 	case bye.at.Sub(first) < refreshFor:
 		void("%s ended the call after %v, under %v: %q", bye.ua, bye.at.Sub(first), refreshFor, bye.req.All("reason"))
-	case bye.at.Sub(last) > interval:
-		void("no refresh in the last %v of the call, over the interval of %v", bye.at.Sub(last), interval)
+	case bye.at.Sub(last) > sessionInterval:
+		void("no refresh in the last %v of the call, over the interval of %v", bye.at.Sub(last), sessionInterval)
 	}
 	return g1.NewObservation(refresh, fails, voids)
 }
@@ -281,7 +285,7 @@ func relayed(t txn, hops [2]sipHop, txns [2][]txn) txn {
 	return other[i]
 }
 
-// expires is the session interval that m, a 2xx, agrees on, or 0.
+// expires is the session interval in m, a 2xx, or 0.
 func expires(m sipua.Msg) time.Duration {
 	v, _, _ := strings.Cut(m.Get("session-expires"), ";")
 	n, _ := strconv.Atoi(strings.TrimSpace(v))
