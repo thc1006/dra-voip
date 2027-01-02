@@ -91,11 +91,10 @@ procedure as written. [Transferring an address](#transferring-an-address-to-a-ne
 was followed in the lab too, at
 `4e183fbe9b90a5ddfc9c989a0db6cd9736e8dd1a330ea6814a95473186744e29`
 ([docs/baselines/g3.md](baselines/g3.md#the-transfer-as-the-guide-has-it)).
-[Maintenance of a node with relays](#maintenance-of-a-node-with-relays), steps 1 to 5
-without those for Kamailio's Pod and for an unregistered relay, and
-[Retiring a block](#retiring-a-block), for a Quarantined block, were followed in the lab
-with `kamailio` at
-`09cb276f6b4fcab5c5fc6ae3a75c6062aeb933a1329abc068a89bef145e44fe2`
+[Maintenance of a node with relays](#maintenance-of-a-node-with-relays), steps 1 to 6, and
+[Retiring a block](#retiring-a-block), for a Quarantined block and for the block of a relay
+that was not registered, were followed in the lab with `kamailio` at
+`be99d6aaf3582b0ce33239d121f1168ae110d8f8a337512d0918c04172bab6fd`
 ([O01](baselines/g3.md#o01)).
 
 ## What to look at
@@ -1151,15 +1150,16 @@ names.
 
    A block whose relay was ready to register but was not registered stays Cooling while its
    RelayEpoch does not exist: retire it too. After the 30 seconds the log of dra-voip-node
-   says `cooled block <block>: its RelayEpoch does not exist` for it. *Followed on kind with
-   `kamailio`.*
+   says `cooled block <block>: its RelayEpoch does not exist` for it. *Followed on kind and in
+   the lab with `kamailio`. In the lab the RelayEpoch was deleted by hand, in place of a lost
+   one.*
 
    When Kamailio's Pod runs on the node, step 4 starts Kamailio again. Then wait until each
    block is Available or Retired, and before step 4 do step 1 of
    [Replacing blocks after a restart of Kamailio](#replacing-blocks-after-a-restart-of-kamailio)
    for the relays on the other nodes. Step 4 here is the restart that it names, and this
-   node stays cordoned until step 5. *Followed on kind with `kamailio`, for relays without a
-   call.*
+   node stays cordoned until step 5. *Followed on kind and in the lab with `kamailio`, for
+   relays without a call on the other nodes.*
 
 4. Drain the node or reboot it. dra-voip-node is a DaemonSet Pod, which `kubectl drain`
    leaves running with `--ignore-daemonsets`. A relay Pod still on the node stops the
@@ -1176,7 +1176,7 @@ names.
    new Pod does not have Kamailio's dialogs
    ([known issues](known-issues.md#kamailios-dialogs-live-in-one-pods-emptydir)). It stays
    Pending until step 5 when `kamailio.nodeSelector` selects no other node. *Followed on kind
-   with `kamailio`, with such a selector.*
+   and in the lab with `kamailio`, with such a selector.*
 
 5. After a reboot, load the counters of the node's blocks again: the table `inet dravoip`
    went with it, and without it no block that cools returns to Available and no relay
@@ -1207,8 +1207,9 @@ names.
    kubectl uncordon <node>
    ```
 
-6. Ask for the relays again under new names with `Relay` objects. *Followed on kind.* On
-   the node of Kamailio's Pod, wait first until Kamailio is open again.
+6. Ask for the relays again under new names with `Relay` objects. On the node of Kamailio's
+   Pod, wait first until Kamailio is open again. *Followed on kind, and in the lab on the
+   node of Kamailio's Pod.*
 
 If the API server goes away halfway, the relays keep running, and dra-voip-node logs
 `periodic round failed` each round. A relay that is ending then can lose its block: when
