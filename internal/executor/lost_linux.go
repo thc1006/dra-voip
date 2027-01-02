@@ -91,9 +91,9 @@ func (e *Executor) record(ctx context.Context) (Record, error) {
 			relays, rerr := e.counted(ctx)
 			unread := callsUnread
 			if rerr == nil {
-				var gone, named []string
-				gone, named, rerr = e.leftRelays(ctx)
-				relays, unread = slices.Concat(relays, gone, named), relaysUnread
+				var left []string
+				left, rerr = e.leftRelays(ctx)
+				relays, unread = append(relays, left...), relaysUnread
 			}
 			if rerr != nil {
 				return Record{}, e.closeAdmission(ctx, errors.Join(err, rerr), "RecordLost",
@@ -299,32 +299,32 @@ func (e *Executor) counted(ctx context.Context) ([]string, error) {
 }
 
 // leftRelays returns the relays that are neither registered nor marked and
-// that drain or have ended without a SetAuthority, in gone, or that an
-// acknowledged SetAuthority names, in named. A lost record may lack them,
-// also once it is marked lost.
-func (e *Executor) leftRelays(ctx context.Context) (gone, named []string, err error) {
+// that an acknowledged SetAuthority names, or that none names and that drain
+// or have ended. A lost record may lack them, also once it is marked lost.
+func (e *Executor) leftRelays(ctx context.Context) ([]string, error) {
 	sets, err := e.allSets(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	l, err := e.kube.RelayEpochs.List(ctx, metav1.ListOptions{})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
+	var relays []string
 	for _, re := range l.Items {
 		relay := relayOfEpoch(&re)
 		i := slices.IndexFunc(sets.Items, func(sa v1alpha1.SetAuthority) bool {
 			return sa.Spec.SetID == re.Spec.SetID && relayOf(sa.Spec) == relay
 		})
-		switch {
-		case !unmarked(&re):
-		case i < 0 && re.Status.Node.Phase != "Registrable":
-			gone = append(gone, relay)
-		case i >= 0 && !neverCandidate(&sets.Items[i], Record{}):
-			named = append(named, relay)
+		left := re.Status.Node.Phase != "Registrable"
+		if i >= 0 {
+			left = !neverCandidate(&sets.Items[i], Record{})
+		}
+		if left && unmarked(&re) {
+			relays = append(relays, relay)
 		}
 	}
-	return gone, named, nil
+	return relays, nil
 }
 
 // warnNoRelay records a Warning Event if the number n of live calls that name

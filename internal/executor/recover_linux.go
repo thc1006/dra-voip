@@ -34,8 +34,8 @@ import (
 // candidates, keeps the admission counters, and starts a closed record of
 // the new term, which Fence and Reopen then fence, apply and open. That
 // record has the available sets without a SetAuthority, and the relays that
-// retire keeps or, after a loss, those of the lost record, of counted and,
-// without a SetAuthority, of leftRelays.
+// retire keeps or, after a loss, those of the lost record, of counted and of
+// leftRelays.
 func (e *Executor) Recover(ctx context.Context) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -92,7 +92,7 @@ func (e *Executor) Recover(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		gone, _, err := e.leftRelays(ctx)
+		left, err := e.leftRelays(ctx)
 		if err != nil {
 			return err
 		}
@@ -100,7 +100,7 @@ func (e *Executor) Recover(ctx context.Context) error {
 		if err != nil && !errors.Is(err, ErrRecordLost) {
 			return err
 		}
-		r.Unmarked = slices.Concat(last.relays(), relays, gone)
+		r.Unmarked = slices.Concat(last.relays(), relays, left)
 	}
 	if err := e.save(Record{Term: ct.Spec.Term, TermUID: ct.UID, Incarnation: inc, Closed: true, Sets: sets, Past: r.Past, Unmarked: r.Unmarked}); err != nil {
 		return err
