@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"slices"
 	"syscall"
 	"testing"
@@ -76,7 +77,7 @@ func TestSocketHoldersUnread(t *testing.T) {
 		}
 		return f, fi.Sys().(*syscall.Stat_t).Ino
 	}
-	_, held := socket()
+	holder, held := socket()
 	sent, unread := socket()
 	pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
 	if err != nil {
@@ -94,6 +95,15 @@ func TestSocketHoldersUnread(t *testing.T) {
 	want := []Holder{{os.Getpid(), os.Geteuid()}}
 	if got, err := socketHolders([]uint64{held}); err != nil || !slices.Equal(got, want) {
 		t.Errorf("the held socket: %v, %v, want %v", got, err, want)
+	}
+	child := exec.Command("sleep", "20")
+	child.ExtraFiles = []*os.File{holder}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = child.Process.Kill(); _ = child.Wait() }()
+	if got, err := socketHolders([]uint64{held}); err != nil || len(got) != 2 || !slices.Contains(got, want[0]) || !slices.Contains(got, Holder{child.Process.Pid, os.Geteuid()}) {
+		t.Errorf("held by this process and %d: %v, %v", child.Process.Pid, got, err)
 	}
 	if got, err := socketHolders([]uint64{held, unread}); err == nil {
 		t.Errorf("with the socket in flight: %v, want an error", got)
