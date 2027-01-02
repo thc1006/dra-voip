@@ -356,6 +356,24 @@ incarnation goes up. Kubernetes does not apply these rules to a create, so a
 re-created object or a restored etcd starts from whatever the new object holds;
 the table handles that case.
 
+`dra-voip-plan` ([`internal/plan`](internal/plan)) has rules of its own:
+
+- `enroll`, `reenroll` and `transfer` add no owner while a `ReenrollNeeded`
+  Event names the record at a later incarnation, or at the same one for another
+  machine. `enroll` and `reenroll` compare the Event with the incarnation they
+  are given, and `transfer` with the last owner. An `enroll` without an
+  incarnation refuses on any such Event of the record.
+- `reenroll` writes the owner and `conflictAck` in one update. A run that finds
+  its owner in the record writes nothing, and fails on such an Event or on a
+  conflict that is not acknowledged.
+- `reenroll` acknowledges the `OlderOwner` conflicts of the machine it is given,
+  and writes nothing while another machine has an open one; `transfer` writes
+  nothing while any machine has one.
+- `add-block` adds none of the record's missing blocks while one of them has a
+  relay on another node than the owner's, of an earlier machine under the
+  owner's node name, or of a later incarnation than the owner's. The incarnation
+  in the `RelayEpoch` tells which machine started the relay.
+
 ### What it does not do
 
 A copy of the machine that cannot reach the API and was never fenced is not
