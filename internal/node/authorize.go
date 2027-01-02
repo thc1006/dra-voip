@@ -506,7 +506,13 @@ func (n *Node) authorize(ctx context.Context, uid string, c authority.Caller, v 
 	case !held || b.State != "Prepared":
 		return authority.Reply{Result: authority.NotPrepared, Detail: "block " + block + " is " + b.State}
 	case left != nil:
-		return n.settleStart(ctx, *left, id)
+		r := n.settleStart(ctx, *left, id)
+		// It may have frozen the record, or isolated its blocks and
+		// another check ended the freeze since.
+		if r.Result != authority.OK || n.frozen.Load() {
+			n.taint(ctx)
+		}
+		return r
 	}
 	if r := n.startable(ctx, block, c.PID); r.Result != authority.OK {
 		return r
@@ -526,6 +532,10 @@ func (n *Node) authorize(ctx context.Context, uid string, c authority.Caller, v 
 		// The CAS took effect: a request that ends now still commits it
 		// (decision 8, T_post).
 		err = n.commitAuthorize(context.WithoutCancel(ctx), in)
+	}
+	if errors.Is(err, reconcile.ErrTable) {
+		n.freeze()
+		n.taint(ctx)
 	}
 	var r refusal
 	if errors.As(err, &r) {
