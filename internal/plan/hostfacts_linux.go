@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/netip"
@@ -352,17 +353,26 @@ func enforceDefault(root, config string, start time.Time) (string, error) {
 		} `json:"plugins"`
 	}
 	read := func(name string, into any) error {
-		path := filepath.Join(root, name)
-		b, err := os.ReadFile(path)
+		path, _, err := followLinks(root, name)
 		if err != nil {
 			return err
 		}
-		changed, err := lastChange(root, name)
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = f.Close() }()
+		b, err := io.ReadAll(f)
+		if err != nil {
+			return err
+		}
+		// Only after the read: what changed before it has its new time.
+		changed, err := lastChange(f, root, name)
 		if err != nil {
 			return err
 		}
 		if changed.After(start) {
-			return fmt.Errorf("%s changed after kube-apiserver started: restart kube-apiserver", path)
+			return fmt.Errorf("%s changed after kube-apiserver started: restart kube-apiserver", filepath.Join(root, name))
 		}
 		return yaml.Unmarshal(b, into)
 	}
@@ -390,25 +400,68 @@ func enforceDefault(root, config string, start time.Time) (string, error) {
 	return "privileged", nil
 }
 
-// lastChange returns the latest change time of the file name under root and
-// of the links in name. A renamed file keeps its modification time.
-func lastChange(root, name string) (time.Time, error) {
-	path := filepath.Join(root, name)
-	var st unix.Stat_t
-	if err := unix.Stat(path, &st); err != nil {
-		return time.Time{}, &os.PathError{Op: "stat", Path: path, Err: err}
+// lastChange returns the latest change time of f, the file name under root,
+// and of each link that leads to it. A renamed file keeps its modification
+// time. It is an error if name does not lead to f.
+func lastChange(f *os.File, root, name string) (time.Time, error) {
+	path, last, err := followLinks(root, name)
+	if err != nil {
+		return time.Time{}, err
 	}
-	last := time.Unix(st.Ctim.Unix())
-	for p := filepath.Join("/", name); p != "/"; p = filepath.Dir(p) {
-		path := filepath.Join(root, p)
-		if err := unix.Lstat(path, &st); err != nil {
-			return time.Time{}, &os.PathError{Op: "lstat", Path: path, Err: err}
-		}
-		if c := time.Unix(st.Ctim.Unix()); st.Mode&unix.S_IFMT == unix.S_IFLNK && c.After(last) {
-			last = c
-		}
+	var opened, st unix.Stat_t
+	if err := errors.Join(unix.Fstat(int(f.Fd()), &opened), unix.Lstat(path, &st)); err != nil {
+		return time.Time{}, fmt.Errorf("stat %s: %w", path, err)
+	}
+	if st.Dev != opened.Dev || st.Ino != opened.Ino {
+		return time.Time{}, fmt.Errorf("%s is another file than the one read", path)
+	}
+	if c := time.Unix(opened.Ctim.Unix()); c.After(last) {
+		last = c
 	}
 	return last, nil
+}
+
+// followLinks looks up name as a process with the root directory root does:
+// each link, absolute or relative, leads to a file under root. It returns
+// the path without links and the latest change time of the links.
+func followLinks(root, name string) (string, time.Time, error) {
+	var last time.Time
+	links := 0
+	// dir, under root, has no link in it, and rest is yet to be looked up.
+	dir, rest := "/", name
+	for rest != "" {
+		var elem string
+		elem, rest, _ = strings.Cut(rest, "/")
+		if elem == "" || elem == "." || elem == ".." {
+			dir = filepath.Join(dir, elem)
+			continue
+		}
+		path := filepath.Join(root, dir, elem)
+		var st unix.Stat_t
+		if err := unix.Lstat(path, &st); err != nil {
+			return "", last, &os.PathError{Op: "lstat", Path: path, Err: err}
+		}
+		if st.Mode&unix.S_IFMT != unix.S_IFLNK {
+			dir = filepath.Join(dir, elem)
+			continue
+		}
+		// As many as the kernel follows.
+		if links++; links > 40 {
+			return "", last, &os.PathError{Op: "lstat", Path: path, Err: unix.ELOOP}
+		}
+		if c := time.Unix(st.Ctim.Unix()); c.After(last) {
+			last = c
+		}
+		target, err := os.Readlink(path)
+		if err != nil {
+			return "", last, err
+		}
+		if filepath.IsAbs(target) {
+			dir = "/"
+		}
+		rest = target + "/" + rest
+	}
+	return filepath.Join(root, dir), last, nil
 }
 
 // ourSpecs returns the CDI spec files of our kind in dirs other than ours.

@@ -392,7 +392,7 @@ func TestEnforceDefaultOwnFileChanged(t *testing.T) {
 	}
 }
 
-// Each link in the path of the configuration counts as the file does, a
+// Each link that leads to the configuration counts as the file does, a
 // directory does not.
 func TestEnforceDefaultChanged(t *testing.T) {
 	for _, c := range []struct{ config, renamed, want string }{
@@ -400,11 +400,19 @@ func TestEnforceDefaultChanged(t *testing.T) {
 		{"/link.yaml", "conf/ac.yaml", "link.yaml changed after"},
 		{"/dir/ac.yaml", "dir", "dir/ac.yaml changed after"},
 		{"/conf/ac.yaml", "conf", "<nil>"},
+		{"/rel.yaml", "link.yaml", "rel.yaml changed after"},
+		{"/dir/abs.yaml", "link.yaml", "dir/abs.yaml changed after"},
+		{"/up.yaml", "link.yaml", "up.yaml changed after"},
+		{"/far.yaml", "dir", "far.yaml changed after"},
+		{"/dir/../link.yaml", "dir", "link.yaml changed after"},
+		{"/far.yaml", "link.yaml", "<nil>"},
 	} {
 		root := t.TempDir()
 		conf, dir := filepath.Join(root, "conf"), filepath.Join(root, "dir")
 		if err := errors.Join(os.Mkdir(conf, 0o700), os.WriteFile(filepath.Join(conf, "ps.yaml"), []byte("defaults: {enforce: baseline}\n"), 0o600),
 			os.WriteFile(filepath.Join(conf, "ac.yaml"), []byte("plugins:\n- name: PodSecurity\n  path: /conf/ps.yaml\n"), 0o600),
+			os.Symlink("link.yaml", filepath.Join(root, "rel.yaml")), os.Symlink("/link.yaml", filepath.Join(conf, "abs.yaml")),
+			os.Symlink("../link.yaml", filepath.Join(root, "up.yaml")), os.Symlink("dir/ac.yaml", filepath.Join(root, "far.yaml")),
 			os.Symlink("conf/ac.yaml", filepath.Join(root, "link.yaml")), os.Symlink("conf", dir)); err != nil {
 			t.Fatal(err)
 		}
@@ -415,6 +423,51 @@ func TestEnforceDefaultChanged(t *testing.T) {
 		renameAfter(t, filepath.Join(root, c.renamed), start)
 		if got, err := enforceDefault(root, c.config, start); !strings.Contains(fmt.Sprint(err), c.want) {
 			t.Errorf("%s, %s renamed: %q, %v, want %s", c.config, c.renamed, got, err, c.want)
+		}
+	}
+}
+
+// A link in the path of the configuration leads to a file under root.
+func TestEnforceDefaultInRoot(t *testing.T) {
+	for _, c := range []struct{ link, target, config, want string }{
+		{"link.yaml", "/ac.yaml", "/link.yaml", "root"},
+		{"link.yaml", "../ac.yaml", "/link.yaml", "root"},
+		{"link.yaml", "../../conf/ac.yaml", "/link.yaml", "conf"},
+		{"dir", "/conf", "/dir/ac.yaml", "conf"},
+		{"dir", "conf/sub", "/dir/../ac.yaml", "conf"},
+	} {
+		top := t.TempDir()
+		root := filepath.Join(top, "root")
+		if err := errors.Join(os.MkdirAll(filepath.Join(root, "conf/sub"), 0o700), os.Symlink(c.target, filepath.Join(root, c.link))); err != nil {
+			t.Fatal(err)
+		}
+		for dir, level := range map[string]string{".": "outside", "root": "root", "root/conf": "conf"} {
+			body := "plugins:\n- name: PodSecurity\n  configuration: {defaults: {enforce: " + level + "}}\n"
+			if err := os.WriteFile(filepath.Join(top, dir, "ac.yaml"), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got, err := enforceDefault(root, c.config, time.Now().Add(time.Hour)); got != c.want || err != nil {
+			t.Errorf("%s with %s -> %s: %q, %v, want %s", c.config, c.link, c.target, got, err, c.want)
+		}
+	}
+}
+
+// A name that does not lead to the open file is an error, as is a loop.
+func TestLastChangeOtherFile(t *testing.T) {
+	root := t.TempDir()
+	if err := errors.Join(os.Symlink("loop", filepath.Join(root, "loop")), os.WriteFile(filepath.Join(root, "a"), nil, 0o600),
+		os.WriteFile(filepath.Join(root, "b"), nil, 0o600), os.Symlink("b", filepath.Join(root, "link"))); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(filepath.Join(root, "a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	for name, want := range map[string]string{"/a": "<nil>", "/b": "another file", "/link": "another file", "/loop": unix.ELOOP.Error()} {
+		if got, err := lastChange(f, root, name); !strings.Contains(fmt.Sprint(err), want) {
+			t.Errorf("%s: %v, %v, want %s", name, got, err, want)
 		}
 	}
 }
