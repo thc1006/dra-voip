@@ -49,6 +49,8 @@ func TestHasClaim(t *testing.T) {
 	}{
 		{name: "listed", file: kubeletCheckpoint, uid: listed, want: true},
 		{name: "not listed", file: kubeletCheckpoint, uid: "other"},
+		{name: "listed second", file: checkpoint(t, `{"kind":"DRACheckpoint","apiVersion":"checkpoint.dra.kubelet.k8s.io/v1","ClaimInfoStateList":[{"ClaimUID":"other"},{"ClaimUID":"`+listed+`"}]}`),
+			uid: listed, want: true},
 		// What the kubelet writes when it starts without a checkpoint.
 		{name: "empty", file: checkpoint(t, `{"kind":"DRACheckpoint","apiVersion":"checkpoint.dra.kubelet.k8s.io/v1","ClaimInfoStateList":null}`), uid: listed},
 		{name: "wrong checksum", file: strings.Replace(kubeletCheckpoint, "2570581864", "2570581865", 1), uid: listed, wantErr: "wrong checksum"},
@@ -58,6 +60,7 @@ func TestHasClaim(t *testing.T) {
 			uid: listed, wantErr: `unknown kind "Other"`},
 		{name: "no kind", file: checkpoint(t, `{"ClaimInfoStateList":[{"ClaimUID":"`+listed+`"}]}`), uid: listed, wantErr: `unknown kind ""`},
 		{name: "not JSON", file: "{", uid: listed, wantErr: "unexpected end of JSON input"},
+		{name: "data not JSON", file: checkpoint(t, "{"), uid: listed, wantErr: "dra_manager_state: unexpected end of JSON input"},
 		{name: "missing", uid: listed, wantErr: "no such file"},
 	} {
 		path := filepath.Join(t.TempDir(), "dra_manager_state")
