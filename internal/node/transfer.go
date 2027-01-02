@@ -22,13 +22,13 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
-	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // transfer is row 7 (design L426), the first start after a transfer to
@@ -42,6 +42,7 @@ func (n *Node) transfer(ctx context.Context, eo *v1alpha1.EndpointOwnership) err
 	if err != nil {
 		return errors.Join(err, n.killHolders(ctx, eo, blocks))
 	}
+	given, _ := allBlocks(eo) // toIsolate had no error
 	inc := eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation
 	err = n.Ledger.update(ctx, func(tx *ledgerTx) error {
 		g, ok, err := tx.gen()
@@ -61,11 +62,11 @@ func (n *Node) transfer(ctx context.Context, eo *v1alpha1.EndpointOwnership) err
 		if err := tx.tx.CreateRecord(n.Record, state.Gen{Incarnation: uint64(inc), FirstSeq: next, NextSeq: next}); err != nil {
 			return err
 		}
-		// The new record also has the blocks that eo does not list, for this
-		// and any later isolation.
+		// The new record also has the blocks that no entry of eo gives, for
+		// this and any later isolation.
 		for _, b := range blocks {
-			if !listed(eo, endpoint.DeviceName(b)) {
-				if err := tx.tx.AddBlock(n.Record, n.available(b)); err != nil {
+			if !slices.Contains(given, b) {
+				if err := tx.tx.AddBlock(n.Record, n.fromStatus(eo, b)); err != nil {
 					return err
 				}
 			}
