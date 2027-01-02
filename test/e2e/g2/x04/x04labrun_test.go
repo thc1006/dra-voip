@@ -37,9 +37,10 @@ import (
 // relay-new's claim is prepared once the allocation is written, unless
 // FAKE_NO_PREPARE; FAKE_NOT_WRITTEN refuses the write, and FAKE_NEW keeps
 // relay-new's Pod from Ready. In stale-sender the block is Cleaning once
-// injector runs, or before with FAKE_EARLY, and then Quarantined, or not
-// with FAKE_CLEANING; with FAKE_C_GETS relay-c then gets FAKE_C. With
-// FAKE_USED it was Cleaning and Available before relay-a's Prepare.
+// the driver is past row forge, or before with FAKE_EARLY, and then
+// Quarantined, or not with FAKE_CLEANING; with FAKE_C_GETS relay-c then
+// gets FAKE_C. With FAKE_USED it was Cleaning and Available before
+// relay-a's Prepare.
 var runKubectl = `case "$*" in` + restartKubectl + `
   *"--watch"*) exec /bin/sleep 60 ;;
   *"logs -f "*)
@@ -53,7 +54,7 @@ dravoip-event {"kind": "prepare-result", "boottime": 0, "seq": 3, "data": {"clai
     until [ -e "$LAB_STATE/drained" ] && [ -z "${FAKE_NO_CLEANING:-}" ]; do /bin/sleep 0.02; done
     states="1:Cleaning 2:Cooling 3:Available"
     if [ "$X04_VARIANT" = stale-sender ]; then
-      until [ -e "$LAB_STATE/forged" ] || [ -n "${FAKE_EARLY:-}" ]; do /bin/sleep 0.02; done
+      until [ -n "${FAKE_EARLY:-}" ] || grep -q ' row 11$' "$OUT/steps.txt"; do /bin/sleep 0.02; done
       states=1:Cleaning
       [ -n "${FAKE_CLEANING:-}" ] || states="1:Cleaning 2:Quarantined"
     fi
@@ -94,7 +95,8 @@ esac`
 // runSSH answers on the VMs: the capture on cp listens unless FAKE_DEAF,
 // ngsend exits with FAKE_NGSEND, and a gate journal and a relay's
 // identity are one line. injector sends one packet, unless FAKE_NO_FORGE,
-// ends by itself with FAKE_FORGE_ENDS, and ignores TERM with FAKE_NO_STOP.
+// and with FAKE_EARLY only once the node logged Cleaning. It ends by itself
+// with FAKE_FORGE_ENDS, and ignores TERM with FAKE_NO_STOP.
 const runSSH = `#!/bin/bash
 script=$(cat)
 case $script in
@@ -102,8 +104,10 @@ case $script in
 *"x04-ngsend -ng"*) echo "$script" >>"$LAB_STATE/calls"; echo '{"name": "1"}'; exit "${FAKE_NGSEND:-0}" ;;
 *ng.journal) echo "$script" ;;
 *$'\n'relay_ident*) echo "relay 10 500" ;;
-*"x04-injector forge"*) echo "$script" >>"$LAB_STATE/calls"; echo "# pid 7 77"; [[ -n ${FAKE_NO_FORGE:-} ]] || echo "sent 100 16000 1"
-  /bin/sleep 0.5; touch "$LAB_STATE/forged"; [[ -z ${FAKE_FORGE_ENDS:-} ]] || exit 1
+*"x04-injector forge"*) echo "$script" >>"$LAB_STATE/calls"; echo "# pid 7 77"
+  until [[ -z ${FAKE_EARLY:-} ]] || grep -q Cleaning "$OUT/node-worker-a-node-a.log"; do /bin/sleep 0.02; done
+  [[ -n ${FAKE_NO_FORGE:-} ]] || echo "sent 100 16000 1"
+  [[ -z ${FAKE_FORGE_ENDS:-} ]] || exit 1
   until [[ -e $LAB_STATE/forge-stop ]]; do /bin/sleep 0.02; done ;;
 *"/proc/7/stat"*) echo "forge stopped" >>"$LAB_STATE/calls"; [[ -n ${FAKE_NO_STOP:-} ]] || touch "$LAB_STATE/forge-stop" ;;
 *dra.voip-claim-u-relay-new.json*) printf 'false\nfalse\n12.34\n' ;;
@@ -127,7 +131,7 @@ func labCmd(t *testing.T, variant, limit string, env ...string) (cmd *exec.Cmd, 
 	out = t.TempDir()
 	cmd = exec.Command("test/e2e/g2/x04lab.sh", out)
 	cmd.Dir = "../../../.."
-	cmd.Env = slices.Concat(os.Environ(), lab, []string{"X04_VARIANT=" + variant, "X04_CAP=" + limit, "X04_NEW_CAP=" + limit, "LABCAP_WAIT=" + limit, "FAKE_STEPS=" + strings.Join(want, " ")}, env)
+	cmd.Env = slices.Concat(os.Environ(), lab, []string{"OUT=" + out, "X04_VARIANT=" + variant, "X04_CAP=" + limit, "X04_NEW_CAP=" + limit, "LABCAP_WAIT=" + limit, "FAKE_STEPS=" + strings.Join(want, " ")}, env)
 	return cmd, log, out
 }
 
