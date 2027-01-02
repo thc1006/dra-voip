@@ -82,6 +82,37 @@ func TestAddPlanSkipsHeldPorts(t *testing.T) {
 	}
 }
 
+// TestAddPlanHundred adds 100 blocks one by one to the block that g3.sh
+// installs with seed=42 and media-ports=128, as sequence 9 of X03 does, and
+// wants no port in two of them.
+func TestAddPlanHundred(t *testing.T) {
+	eos, err := inventory.Ownerships([]string{"worker-a"}, []string{"10.77.0.11"}, []string{"7c355ab0-e830-56cc-aa5c-8b3b328b2908"},
+		1, 42, 128, endpoint.AuthorityDRA, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eo := eos[0]
+	var placed []endpoint.Placed
+	for n := range 101 {
+		if n > 0 {
+			p, err := AddPlan([]v1alpha1.EndpointOwnership{*eo}, eo.Name, netip.AddrPort{})
+			if err != nil {
+				t.Fatalf("block %d: %v", n, err)
+			}
+			eo.Spec.Blocks = p.Records[0].Blocks
+		}
+		b, err := endpoint.ParseBlockEntry(eo.Spec, eo.Spec.Blocks[n])
+		if err != nil {
+			t.Fatal(err)
+		}
+		next := endpoint.Placed{Node: "worker-a", Name: eo.Spec.Blocks[n].Name, Block: b}
+		if c := endpoint.Collisions(placed, endpoint.NodeHostListeners("worker-a"), next); len(c) > 0 {
+			t.Fatalf("block %d: %v", n, c)
+		}
+		placed = append(placed, next)
+	}
+}
+
 // A block on a public address has the name of that address and the same
 // number of ports, and the record's own blocks stay.
 func TestAddPlanPublic(t *testing.T) {
