@@ -134,9 +134,10 @@ type EnrollOptions struct {
 
 // Enroll creates the EndpointOwnership of o.LocalIP, owned by o.Node. An
 // incarnation must be one the node sent in a ReenrollNeeded Event. Without
-// one it needs the statement, which the owner keeps as its fencing reference.
-// No node may have reported the record at a later incarnation, or at the same
-// one for another machine.
+// one it needs the statement, which the owner keeps as its fencing reference,
+// and no relay may run on a block that no record has. No node may have
+// reported the record at a later incarnation, or at the same one for another
+// machine.
 func Enroll(ctx context.Context, c Client, o EnrollOptions) error {
 	if o.Incarnation < 0 {
 		return fmt.Errorf("incarnation %d is negative", o.Incarnation)
@@ -156,6 +157,8 @@ func Enroll(ctx context.Context, c Client, o EnrollOptions) error {
 	if o.Incarnation > 0 {
 		err = reportedBy(ctx, c, o.Node, endpoint.EnrollReport(name, o.MachineUUID, o.Incarnation))
 		owner.Incarnation, owner.Reason = o.Incarnation, "reenroll"
+	} else {
+		err = checkRelays(ctx, c, nil, nil, nil)
 	}
 	if err == nil {
 		err = reportedLater(ctx, c, name, o.MachineUUID, o.Incarnation)

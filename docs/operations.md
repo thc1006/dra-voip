@@ -19,15 +19,16 @@ The steps use `kubectl`, `jq`, [dra-voip-plan](../cmd/dra-voip-plan) and
 dra-voip-plan reaches the cluster with
 `-kubeconfig FILE`, or else `$KUBECONFIG` or `~/.kube/config`, and its writes need an
 identity in the chart's `adminGroup`. `transfer` also lists Pods and ResourceClaims in
-every namespace, and RelayEpochs. `enroll`, `reenroll` and `transfer` list the nodes'
-Events in namespace `default`. An `adminGroup` that is not cluster-admin gets these, and
-what the `dra.voip` steps of this guide need, from the chart's ClusterRole
-`dra-voip-admin` and, for the Events, its Role `dra-voip-admin` in `default`. The chart
-binds neither: bind the ClusterRole to `adminGroup` with a ClusterRoleBinding, and the
-Role with a RoleBinding in `default`. The ClusterRole grants no watch. It reads
-RelayEpochs, BlockQuarantines and Relays only as lists, and HolderReleases only by name,
-and it does not delete a RelayEpoch, a BlockQuarantine or a Relay. Earlier charts granted
-these; cluster-admin, or a role that the cluster's owner adds, still does.
+every namespace, and RelayEpochs, which `enroll` and `add-block` list too. `enroll`,
+`reenroll` and `transfer` list the nodes' Events in namespace `default`. An `adminGroup`
+that is not cluster-admin gets these, and what the `dra.voip` steps of this guide need,
+from the chart's ClusterRole `dra-voip-admin` and, for the Events, its Role
+`dra-voip-admin` in `default`. The chart binds neither: bind the ClusterRole to
+`adminGroup` with a ClusterRoleBinding, and the Role with a RoleBinding in `default`. The
+ClusterRole grants no watch. It reads RelayEpochs, BlockQuarantines and Relays only as
+lists, and HolderReleases only by name, and it does not delete a RelayEpoch, a
+BlockQuarantine or a Relay. Earlier charts granted these; cluster-admin, or a role that
+the cluster's owner adds, still does.
 `<node>`, `<record>` and `<block>` stand for a node, an EndpointOwnership and a block's
 device name; the chart's namespace is `dra-voip-system` here.
 
@@ -1473,7 +1474,10 @@ to the same machine.*
    incarnation that its node reports in a `ReenrollNeeded` Event. Enroll a record on another
    machine only once the one that served its address is fenced, as step 1 of
    [Transferring an address](#transferring-an-address-to-a-new-machine) says. That enroll has
-   no `-incarnation`, and needs the fencing in `-statement`. *Not yet run from this guide.*
+   no `-incarnation`, and needs the fencing in `-statement`. It fails while a relay runs on a
+   block that no record has. Put right the record of that relay's address first: create it if
+   it is missing, and add its blocks with steps 3 and 4. If the relay's machine is fenced,
+   delete its RelayEpoch as cluster-admin instead. *Not yet run from this guide.*
 
    When the Event says that a record has an older owner than the node, the node has added an
    `OlderOwner` conflict to the record, which freezes it. Keep a machine that a transfer

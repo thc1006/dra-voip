@@ -725,6 +725,40 @@ func TestLatestReport(t *testing.T) {
 	}
 }
 
+// While a relay runs on a block that no record has, only an enroll with the
+// incarnation that a node reports creates a record.
+func TestEnrollRelayUnlisted(t *testing.T) {
+	for _, tc := range []struct {
+		name, block, phase string
+		inc                int64
+		ok                 bool
+	}{
+		{"in no record", "ep-gone", "Serving", 0, false},
+		{"in no record, ended", "ep-gone", "Ended", 0, true},
+		{"in a record", labA1, "Serving", 0, true},
+		{"in no record, with an incarnation", "ep-gone", "Serving", 3, true},
+	} {
+		c := newFake()
+		c.put(&Record{Name: "lab.10.77.0.12", Owners: []Owner{{MachineUUID: uuidB, NodeName: "w3", Incarnation: 1, Reason: "enroll"}},
+			Blocks: []v1alpha1.BlockEntry{{Name: labA1}}})
+		re := v1alpha1.RelayEpoch{Spec: v1alpha1.RelayEpochSpec{Node: "w3", Block: tc.block}}
+		re.Status.Node.Phase = tc.phase
+		c.relays = []v1alpha1.RelayEpoch{re}
+		o := opts(uuidA)
+		if tc.inc > 0 {
+			o.Incarnation = tc.inc
+			c.reports = map[string][]string{"w1": {endpoint.EnrollReport(eo, uuidA, tc.inc)}}
+		}
+		err := Enroll(t.Context(), c, o)
+		if (err == nil) != tc.ok || (c.creates == 1) != tc.ok {
+			t.Errorf("%s: %v, %d creates; want ok %t", tc.name, err, c.creates, tc.ok)
+		}
+		if want := "node w3 has a relay on block " + tc.block + ", which no record has"; !tc.ok && (err == nil || !strings.HasSuffix(err.Error(), want)) {
+			t.Errorf("%s: %v, want an error that ends with %q", tc.name, err, want)
+		}
+	}
+}
+
 // enroll, reenroll and transfer return the error of a failed check or
 // write, and write no owner.
 func TestOwnerCallFails(t *testing.T) {
@@ -742,7 +776,7 @@ func TestOwnerCallFails(t *testing.T) {
 		run     func(*fakeClient) error
 		methods []string
 	}{
-		"enroll":                     {enroll(first), []string{"SystemUUID", "List", "Reports", "Create"}},
+		"enroll":                     {enroll(first), []string{"SystemUUID", "List", "Relays", "Reports", "Create"}},
 		"enroll with an incarnation": {enroll(again), []string{"Reports"}},
 		"reenroll": {func(f *fakeClient) error {
 			f.report(o)
