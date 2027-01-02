@@ -287,13 +287,15 @@ node_state() {
 
 # remote_jobs prints how many processes of the remote gate's jobs run
 # in this home; a job's shell that only waits, as one does for QUIET to
-# go, does not count. It fails when pgrep cannot list processes.
+# go, does not count. It fails when pgrep does not list processes.
 remote_jobs() {
   local p home pids
   # The home as the jobs' working directories name it.
   home=$(cd ~ && pwd -P) || return
   # bash always sets EUID; the environment may lack USER.
   pids=$(pgrep -u "$EUID") || return
+  # This shell is a process of that user, so the list is never empty.
+  [[ $pids =~ ^[1-9][0-9]*($'\n'[1-9][0-9]*)*$ ]] || return
   for p in $pids; do
     case $(readlink "/proc/$p/cwd" 2>/dev/null) in
     *" (deleted)") ;;
