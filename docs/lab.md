@@ -486,6 +486,9 @@ LAB_HOST=<lab-host> hack/lab/lab.sh run rebuild -m01
 LAB_HOST=<lab-host> hack/lab/lab.sh run down
 ```
 
+The sections below need a lab. After `down`, run `up`, `check` and `snapshot` again first, or
+labctl stops with `no current lab build`.
+
 `revert` forces each VM off, reverts it to `dravoip-base` and starts the lab once all five
 are reverted. It then loads the lab's nftables table again, which the snapshots do not
 hold, compares the cluster's health with the snapshot's and clears a needs-revert mark.
