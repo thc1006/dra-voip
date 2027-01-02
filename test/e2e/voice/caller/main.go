@@ -351,9 +351,10 @@ func (r *report) secondReply() int {
 
 // judge returns what was missing from a call that was hung up. Every call has
 // to have sent all its RTP packets, and needs replyFrames packets of the reply
-// to its first interruption. One with c.length also needs sound until its end,
-// without a gap of over 1 s, unless c.lost, or with c.reseed none from the
-// second interruption on, since the gateway takes only the first SSRC.
+// to its first interruption. One with c.reseed has to have sent the second one
+// from another SSRC and needs silence from then on, since the gateway takes
+// only the first SSRC. Any other with c.length needs sound until its end,
+// without a gap of over 1 s, unless c.lost.
 func (c *caller) judge() error {
 	if c.rep.PeerBye != 0 {
 		return errors.New("the peer hung up")
@@ -364,16 +365,17 @@ func (c *caller) judge() error {
 	if second := c.rep.secondReply(); second < replyFrames {
 		return fmt.Errorf("heard %d packets of the reply to the first interruption, want %d", second, replyFrames)
 	}
-	if c.length == 0 || c.lost {
-		return nil
-	}
 	if c.reseed {
-		if len(c.rep.Barges) < 2 {
+		loud := c.rep.interruptions()
+		if len(loud) < 2 || len(loud[1]) < 3 || loud[1][0].SSRC == loud[0][0].SSRC {
 			return errors.New("no interruption from another SSRC")
 		}
-		if late := c.rep.Got[len(c.rep.Got)-1].At - c.rep.Barges[1].Due; late > 0 {
+		if late := c.rep.Got[len(c.rep.Got)-1].At - loud[1][0].At; late > 0 {
 			return fmt.Errorf("heard a packet %s after the change of the SSRC", time.Duration(late))
 		}
+		return nil
+	}
+	if c.length == 0 || c.lost {
 		return nil
 	}
 	last := c.rep.Answered
@@ -408,7 +410,7 @@ func (c *caller) talk(ctx context.Context, relay netip.AddrPort) {
 	_, _ = rand.Read(b[:])
 	seq, ts, ssrc := binary.BigEndian.Uint16(b[:]), binary.BigEndian.Uint32(b[2:]), binary.BigEndian.Uint32(b[6:])
 	loud, quiet := inject.PCMU(500, 8000, 1)[0], []byte(strings.Repeat("\xff", inject.Samples))
-	next, left := time.Now(), 0
+	next, left, turn := time.Now(), 0, 0
 	for first := true; ; first = false {
 		timer := time.NewTimer(time.Until(next))
 		select {
@@ -416,12 +418,10 @@ func (c *caller) talk(ctx context.Context, relay netip.AddrPort) {
 			return
 		case at := <-c.barging:
 			timer.Stop()
-			next, left = at, 3
-			c.mu.Lock()
-			if c.reseed && len(c.rep.Barges) == 2 {
+			next, left, turn = at, 3, turn+1
+			if c.reseed && turn == 2 {
 				ssrc++
 			}
-			c.mu.Unlock()
 			time.Sleep(time.Until(next))
 		case <-timer.C:
 		}

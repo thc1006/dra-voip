@@ -22,6 +22,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 )
@@ -66,9 +67,6 @@ func TestJudge(t *testing.T) {
 		{"long with a gap", &caller{length: time.Minute}, append(short[:36:36], reply(1950, 30)...), 2600, false},
 		{"long without its relay", &caller{length: time.Minute, lost: true}, short, 60000, true},
 		{"no sound without its relay", &caller{length: time.Minute, lost: true}, nil, 60000, false},
-		{"other SSRC", &caller{length: time.Minute, reseed: true, rep: report{Barges: []barge{{Due: 1}, {Due: 3e9}}}}, short, 20000, true},
-		{"reply to the other SSRC", &caller{length: time.Minute, reseed: true, rep: report{Barges: []barge{{Due: 1}, {Due: 3e9}}}}, append(short[:36:36], reply(3260, 30)...), 20000, false},
-		{"no other SSRC", &caller{length: time.Minute, reseed: true, rep: report{Barges: []barge{{Due: 1}}}}, short, 20000, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.c.rep.Sent = interruption(110, 7)
@@ -131,6 +129,34 @@ func TestSecondReply(t *testing.T) {
 	}
 }
 
+func TestOtherSSRC(t *testing.T) {
+	short := append(reply(0, 6), reply(320, 30)...)
+	for _, tc := range []struct {
+		name   string
+		length time.Duration
+		due    int64
+		sent   []sent // from the second interruption on
+		got    []got
+		ok     bool
+	}{
+		{"silence after it", time.Minute, 3e9, interruption(3000, 8), short, true},
+		{"sent late, after the last packet", time.Minute, 890e6, interruption(910, 8), short, true},
+		{"reply to it", time.Minute, 3e9, interruption(3000, 8), append(short[:36:36], reply(3260, 30)...), false},
+		{"not sent", time.Minute, 3e9, nil, short, false},
+		{"not sent in a call without a length", 0, 3e9, nil, short, false},
+		{"cut short", time.Minute, 3e9, interruption(3000, 8)[:2], short, false},
+		{"from the same SSRC", time.Minute, 3e9, interruption(3000, 7), short, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := caller{length: tc.length, reseed: true, rep: report{Barges: []barge{{Due: 110e6}, {Due: tc.due}},
+				Sent: append(interruption(110, 7), tc.sent...), Got: tc.got}}
+			if err := c.judge(); (err == nil) != tc.ok {
+				t.Errorf("judge() = %v, want ok %v", err, tc.ok)
+			}
+		})
+	}
+}
+
 // TestInterruptAfterTalk has nobody take the interruptions.
 func TestInterruptAfterTalk(t *testing.T) {
 	c := caller{barging: make(chan time.Time, 1), rng: rand.New(rand.NewPCG(1, 1))}
@@ -155,5 +181,35 @@ func TestFailedWrite(t *testing.T) {
 	c.talk(ctx, netip.MustParseAddrPort("127.0.0.1:9"))
 	if len(c.rep.Sent) != 0 || c.rep.Unsent == 0 {
 		t.Errorf("%d packets sent and %d not, want none and some", len(c.rep.Sent), c.rep.Unsent)
+	}
+}
+
+// TestTalkOtherSSRC interrupts twice and reads the packets that talk sends.
+func TestTalkOtherSSRC(t *testing.T) {
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	c := caller{rtp: conn, reseed: true, barging: make(chan time.Time, 1)}
+	ctx, cancel := context.WithCancel(t.Context())
+	var talk sync.WaitGroup
+	talk.Go(func() { c.talk(ctx, conn.LocalAddr().(*net.UDPAddr).AddrPort()) })
+	if err := conn.SetReadDeadline(time.Now().Add(20 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		c.barging <- time.Now()
+		for range 8 {
+			if _, err := conn.Read(make([]byte, 2048)); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	cancel()
+	talk.Wait()
+	loud := c.rep.interruptions()
+	if len(loud) != 2 || len(loud[0]) != 3 || len(loud[1]) != 3 || loud[1][0].SSRC == loud[0][0].SSRC {
+		t.Errorf("interruptions %+v, want two of three packets from two SSRCs", loud)
 	}
 }
