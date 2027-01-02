@@ -37,6 +37,7 @@ import (
 	"golang.org/x/sys/unix"
 	resourceapi "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/dynamic-resource-allocation/resourceslice"
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
@@ -341,6 +342,41 @@ func TestTaintBeforeFirstPublication(t *testing.T) {
 		t.Errorf("taint: %v, published %v; want nothing published", err, taints)
 	}
 }
+
+// The publication of the taints leaves a block that state.db does not hold
+// as it was, and returns the error of a plugin that refuses it.
+func TestPublishTaints(t *testing.T) {
+	tn, pb, other, taints := publishTwo(t)
+	tn.mustPrepare(t)
+	const gone = "ep-0123456789abcdef01234567"
+	e := pb.entries[0]
+	e.Name, e.State = gone, "Cooling"
+	pb.entries = append(pb.entries, e)
+	if err := pb.taint(t.Context(), tn.Node); err != nil {
+		t.Fatal(err)
+	}
+	if want := (taintsPlugin{testBlock: "Prepared", other: "Cooling", gone: "Cooling"}); !maps.Equal(taints, want) {
+		t.Errorf("published taints %v, want %v", taints, want)
+	}
+	refusing, _ := publisher(t, tn, refusingPlugin{})
+	pb.p = refusing.p
+	if err := tn.commitBlockState(t.Context(), testBlock, to("Starting")); err != nil {
+		t.Fatal(err)
+	}
+	if err := pb.taint(t.Context(), tn.Node); !errors.Is(err, errRefused) {
+		t.Errorf("taint: %v, want %v", err, errRefused)
+	}
+}
+
+// refusingPlugin is a Plugin that refuses each publication.
+type refusingPlugin struct{}
+
+var errRefused = errors.New("publication refused")
+
+func (refusingPlugin) PublishResources(context.Context, resourceslice.DriverResources) error {
+	return errRefused
+}
+func (refusingPlugin) Stop() {}
 
 // A Prepare that cannot check state.db against the record, or finds the
 // record to initialize after a transfer, publishes nothing and is retried.
