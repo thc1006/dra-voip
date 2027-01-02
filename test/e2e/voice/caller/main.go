@@ -353,8 +353,8 @@ func (r *report) secondReply() int {
 // to have sent all its RTP packets, and needs replyFrames packets of the reply
 // to its first interruption. One with c.reseed has to have sent the second one
 // from another SSRC and needs silence from then on, since the gateway takes
-// only the first SSRC. Any other with c.length needs sound until its end,
-// without a gap of over 1 s, unless c.lost.
+// only the first SSRC. Any other with c.length needs new packets of the replies
+// until its end, without a gap of over 1 s, unless c.lost.
 func (c *caller) judge() error {
 	if c.rep.PeerBye != 0 {
 		return errors.New("the peer hung up")
@@ -379,7 +379,7 @@ func (c *caller) judge() error {
 		return nil
 	}
 	last := c.rep.Answered
-	for _, at := range append(times(c.rep.Got), c.rep.Bye) {
+	for _, at := range append(c.rep.sound(), c.rep.Bye) {
 		if gap := time.Duration(at - last); gap > time.Second {
 			return fmt.Errorf("heard nothing for %s, from %s after the answer on", gap, time.Duration(last-c.rep.Answered))
 		}
@@ -388,10 +388,20 @@ func (c *caller) judge() error {
 	return nil
 }
 
-func times(packets []got) []int64 {
-	at := make([]int64, 0, len(packets)+1)
-	for _, g := range packets {
-		at = append(at, g.At)
+// sound returns when each packet of the replies came, one that came twice
+// only once. All replies have the SSRC of the first.
+func (r *report) sound() []int64 {
+	first := slices.IndexFunc(r.Got, func(g got) bool { return g.Marker })
+	if first < 0 {
+		return nil
+	}
+	var at []int64
+	seen := map[uint32]bool{}
+	for _, g := range r.Got {
+		if g.SSRC == r.Got[first].SSRC && !seen[g.TS] {
+			seen[g.TS] = true
+			at = append(at, g.At)
+		}
 	}
 	return at
 }

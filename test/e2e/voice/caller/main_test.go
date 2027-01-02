@@ -49,6 +49,13 @@ func interruption(start int, ssrc uint32) []sent {
 
 func TestJudge(t *testing.T) {
 	short := append(reply(0, 6), reply(320, 30)...) // to 900 ms
+	otherSSRC, repeated := reply(920, 50), reply(920, 50)
+	for i := range repeated {
+		otherSSRC[i].SSRC++
+		at := repeated[i].At
+		repeated[i] = short[35]
+		repeated[i].At = at
+	}
 	for _, tc := range []struct {
 		name string
 		c    *caller
@@ -65,6 +72,8 @@ func TestJudge(t *testing.T) {
 		{"long with sound", &caller{length: time.Minute}, append(reply(0, 6), reply(320, 250)...), 5400, true},
 		{"long with sound that ends", &caller{length: time.Minute}, short, 1950, false},
 		{"long with a gap", &caller{length: time.Minute}, append(short[:36:36], reply(1950, 30)...), 2600, false},
+		{"long with another SSRC in a gap", &caller{length: time.Minute}, slices.Concat(short, otherSSRC), 1950, false},
+		{"long with one packet again and again in a gap", &caller{length: time.Minute}, slices.Concat(short, repeated), 1950, false},
 		{"long without its relay", &caller{length: time.Minute, lost: true}, short, 60000, true},
 		{"no sound without its relay", &caller{length: time.Minute, lost: true}, nil, 60000, false},
 	} {
