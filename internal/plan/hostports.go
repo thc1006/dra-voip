@@ -166,13 +166,17 @@ func nodePortRange(ctx context.Context, kc kubernetes.Interface) (*endpoint.Port
 }
 
 // flagValues returns the values of flag in args, as --flag=value or as two
-// arguments.
+// arguments. As in kube-apiserver, a _ in a flag's name stands for a -.
 func flagValues(args []string, flag string) []string {
 	var vs []string
 	for i, a := range args {
-		if v, ok := strings.CutPrefix(a, flag+"="); ok {
+		name, v, ok := strings.Cut(a, "=")
+		if strings.ReplaceAll(name, "_", "-") != flag {
+			continue
+		}
+		if ok {
 			vs = append(vs, v)
-		} else if a == flag && i+1 < len(args) {
+		} else if i+1 < len(args) {
 			vs = append(vs, args[i+1])
 		}
 	}
