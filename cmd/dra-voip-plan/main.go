@@ -69,7 +69,8 @@ enroll creates the EndpointOwnership REALM.IP, owned by NODE. The machine's
 UUID comes from virsh domuuid of a libvirt domain, or from a file such as a
 copy of a kind node container's /kind/product_uuid, and must be the Node's
 systemUUID. TEXT states that no other machine served the address, or that the
-one that did is fenced; the record keeps it as the fencing reference. To
+one that did is fenced; the record keeps it as the fencing reference. With
+TEXT, enroll refuses while a relay runs on a block that no record has. To
 create a record that disappeared again, give the incarnation its node reports
 with -incarnation; enroll checks that the node sent it in a ReenrollNeeded
 Event on its Node. enroll, reenroll and transfer refuse a record that a node

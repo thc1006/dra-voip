@@ -187,7 +187,8 @@ func notLastOwner(r *Record) func(v1alpha1.RelayEpochSpec) string {
 }
 
 // checkRelays fails for each relay that has not ended on a block that neither
-// a record nor out has, or on one of blocks if refuse says why.
+// a record nor out, if there is one, has, or on one of blocks if refuse says
+// why.
 func checkRelays(ctx context.Context, c Client, out *Output, blocks []v1alpha1.BlockEntry, refuse func(v1alpha1.RelayEpochSpec) string) error {
 	relays, err := c.Relays(ctx)
 	if err != nil {
@@ -203,9 +204,13 @@ func checkRelays(ctx context.Context, c Client, out *Output, blocks []v1alpha1.B
 			known[b.Name] = true
 		}
 	}
-	for _, r := range out.Records {
-		for _, b := range r.Blocks {
-			known[b.Name] = true
+	which := "no record has"
+	if out != nil {
+		which = "neither a record nor the plan has"
+		for _, r := range out.Records {
+			for _, b := range r.Blocks {
+				known[b.Name] = true
+			}
 		}
 	}
 	var errs []error
@@ -216,7 +221,7 @@ func checkRelays(ctx context.Context, c Client, out *Output, blocks []v1alpha1.B
 		ours := slices.ContainsFunc(blocks, func(b v1alpha1.BlockEntry) bool { return b.Name == re.Spec.Block })
 		switch {
 		case !known[re.Spec.Block]:
-			errs = append(errs, fmt.Errorf("RelayEpoch %s: node %s has a relay on block %s, which neither a record nor the plan has", re.Name, re.Spec.Node, re.Spec.Block))
+			errs = append(errs, fmt.Errorf("RelayEpoch %s: node %s has a relay on block %s, which %s", re.Name, re.Spec.Node, re.Spec.Block, which))
 		case ours:
 			if why := refuse(re.Spec); why != "" {
 				errs = append(errs, fmt.Errorf("RelayEpoch %s: %s", re.Name, why))
