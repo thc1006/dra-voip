@@ -97,11 +97,14 @@ func TestSwap(t *testing.T) {
 		{"stale revision", replaceLast(t, whole, `"revision":4`, `"revision":3`), "no next relay became a candidate"},
 		{"stale term", replaceLast(t, whole, `"term":2`, `"term":1`), "no next relay became a candidate"},
 		{"not read back", replaceLast(t, whole, `"Matched"`, `"Unknown"`), "no next relay became a candidate"},
+		{"same claim", strings.ReplaceAll(whole, `"claimUID":"next"`, `"claimUID":"old"`), "claim old holds the block again"},
 		{"two next relays", replaceLast(t, whole, `"e-old"`, `"e-x"`), "2 relays came to the block"},
 		{"another relay in between", lines[0] + strings.ReplaceAll(lines[1], `"e-next"`, `"e-x"`) + lines[2], "sample 2 has another relay"},
 		{"samples after the candidate", whole + strings.ReplaceAll(lines[2], `"boottime":7`, `"boottime":8`), "sample 3 of 4 already has"},
 		{"another boot", replaceLast(t, whole, `"bootID":"boot"`, `"bootID":"x"`), "booted again"},
 		{"clock went back", replaceLast(t, whole, `"boottime":70`, `"boottime":50`), "sample 3 is out of order"},
+		{"call at the node", replaceLast(t, whole, `"phase":"Registrable"`, `"phase":"Registrable","openCallIDs":["c"]`), "sample 3 has calls of claim next"},
+		{"call in Kamailio", strings.Replace(whole, `"node":{"phase":"Ended"}`, `"node":{"phase":"Ended"},"kamailio":{"dialogs":1}`, 1), "sample 2 has calls of claim old"},
 	} {
 		file := filepath.Join(t.TempDir(), "samples.jsonl")
 		if err := os.WriteFile(file, []byte(c.samples), 0o600); err != nil {

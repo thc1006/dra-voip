@@ -26,6 +26,8 @@ limitations under the License.
 //
 // read prints, from the samples of a run in DIR, which relay gave its block
 // to which, and between which two times the next became a candidate.
+// It refuses a run with a call in a sample. Samples can miss a call: that
+// there was none must come from the lab.
 //
 // Usage: reusemeasure plan SEED
 //
