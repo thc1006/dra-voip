@@ -3238,18 +3238,40 @@ func (p *waitingPlugin) Stop() {}
 func TestFirstPublicationWaits(t *testing.T) {
 	t.Parallel()
 	tn := newTestNode(t)
+	// Count first without a bubble: there a second publication would wait for
+	// the Publisher's mutex, which stops the clock, and the test would hang.
+	plugin := &waitingPlugin{synced: make(chan struct{})}
+	pb, kube := publisher(t, tn, plugin)
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	for range 2 {
+		_ = pb.publish(ended, kube, nil, tn.NodeName)
+	}
+	close(plugin.synced)
+	pb.starts.Wait()
+	if calls := plugin.calls.Load(); calls != 1 {
+		t.Fatalf("%d publications after two rounds, want 1", calls)
+	}
 	for name, n := range map[string]*Node{"record": tn.Node, "no record": nil} {
 		t.Run(name, func(t *testing.T) {
-			plugin := &waitingPlugin{synced: make(chan struct{})}
-			pb, kube := publisher(t, tn, plugin)
-			for range 2 {
-				lastsTAPI(t, func(ctx context.Context) { _ = pb.publish(ctx, kube, n, tn.NodeName) })
-			}
-			close(plugin.synced)
-			pb.starts.Wait()
-			if err := pb.publish(t.Context(), kube, n, tn.NodeName); err != nil || plugin.calls.Load() != 1 {
-				t.Errorf("publish after the first publication = %v, %d publications; want 1", err, plugin.calls.Load())
-			}
+			// The bubble's clock does not count a wait for the local lock, which
+			// all tests share.
+			synctest.Test(t, func(t *testing.T) {
+				plugin := &waitingPlugin{synced: make(chan struct{})}
+				pb, kube := publisher(t, tn, plugin)
+				for range 2 {
+					start := time.Now()
+					err := pb.publish(t.Context(), kube, n, tn.NodeName)
+					if d := time.Since(start); d != reconcile.TAPI || !errors.Is(err, reconcile.ErrRetry) {
+						t.Errorf("round without the slices = %v after %s, want %v after %s", err, d, reconcile.ErrRetry, reconcile.TAPI)
+					}
+				}
+				close(plugin.synced)
+				pb.starts.Wait()
+				if err := pb.publish(t.Context(), kube, n, tn.NodeName); err != nil || plugin.calls.Load() != 1 {
+					t.Errorf("publish after the first publication = %v, %d publications; want 1", err, plugin.calls.Load())
+				}
+			})
 		})
 	}
 }
