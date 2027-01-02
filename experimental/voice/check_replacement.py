@@ -15,13 +15,18 @@
 """Replace the voice-worker between two turns of one call over loopback, once
 after it answered the first turn and once after an eviction made it refuse."""
 import argparse
+import contextlib
+import http.client
+import http.server
 import json
 import signal
 import sys
+import threading
+import traceback
 from pathlib import Path
 
-from check_eviction import address, evict, get, worker
-from demo import require
+from check_eviction import address, evict, fetch, get, worker
+from demo import loop, require
 from loopback import LOUD, QUIET, Lab, grade, rtp
 
 PLAY = "queue", "intent-start", "start"
@@ -46,15 +51,67 @@ def check_events(events, evicted):
     require(times == sorted(times), "the log goes back in time")
 
 
-def call(binary, out, evicted):
+def check_http(events, workers, turns, evicted):
+    """Require that the first worker got the first turn and the second the other."""
+    want = []
+    for instance, e in zip(workers, [e for e in events if e["Kind"] == "assigned"]):
+        turn = dict(session=e["Action"]["Session"], epoch=e["Grant"], turn=e["Action"]["Turn"], request=e["Request"], text="hello")
+        answer = dict(status=503, reply="eviction pending\n") if evicted and not want else dict(status=200, reply=turn)
+        want.append(dict(instance=instance, turn=turn, **answer))
+    require(turns == want, f"unexpected turns over HTTP: {turns}")
+
+
+@contextlib.contextmanager
+def observer(addr, turns):
+    """Pass requests on to the worker at addr, and add each to turns with the
+    instance ID that the worker gave on the same TCP connection. An error gets a
+    row of its own, which check_http refuses."""
+    class Observer(http.server.BaseHTTPRequestHandler):
+        timeout = 2
+
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            with contextlib.closing(http.client.HTTPConnection(addr, timeout=2)) as conn:
+                instance = fetch(conn, "/instance")["instance"]
+                conn.auto_open = False  # another connection could reach another worker
+                conn.request("POST", self.path, body)
+                res = conn.getresponse()
+                reply = res.read()
+            # Before the answer, as the gateway may be gone.
+            turns.append(dict(instance=instance, turn=json.loads(body), status=res.status,
+                              reply=json.loads(reply) if res.status == 200 else reply.decode()))
+            self.send_response(res.status)
+            self.send_header("Content-Length", str(len(reply)))
+            self.end_headers()
+            self.wfile.write(reply)
+
+        def log_error(self, text, *args):  # http.server keeps a timeout from handle_error
+            turns.append(dict(error=text % args))
+
+        def log_message(self, *_):
+            pass
+
+    with http.server.HTTPServer(("127.0.0.1", 0), Observer) as server:
+        server.handle_error = lambda *_: turns.append(dict(error=traceback.format_exc()))
+        thread = threading.Thread(target=server.serve_forever, args=(.02,))
+        thread.start()
+        try:
+            yield loop(server.server_port)
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def call(binary, out, evicted, observe):
     """Make the call and write what was seen of it to out, also if it fails."""
-    addr, lab, workers = address(), Lab(), []
+    addr, lab, workers, turns = address(), Lab(), [], []
     try:
         with lab, worker(binary, addr) as (old, before):
             workers.append(before)
             if evicted:
                 evict(old, addr)
-            with lab.gateway(binary, "-live", "-two-tones", "-budget", "1s", "-worker", "http://" + addr) as gateway:
+            with (observer(addr, turns) if observe else contextlib.nullcontext(addr) as target,
+                  lab.gateway(binary, "-live", "-two-tones", "-budget", "1s", "-worker", "http://" + target) as gateway):
                 to = lab.call()
                 lab.reply(12 if evicted else 30)
                 require(get(addr, "/eviction") == {"evicted": evicted}, "first worker changed its state")
@@ -73,12 +130,16 @@ def call(binary, out, evicted):
     finally:
         (out / "workers.json").write_text(json.dumps(workers))
         (out / "packets.json").write_text(json.dumps([(ns, packet.hex()) for ns, packet in lab.packets]))
+        if observe:
+            (out / "http.json").write_text(json.dumps(turns))
 
 
-def judge(binary, out, evicted):
+def judge(binary, out, evicted, observe):
     """Check what call wrote, and return the IDs of the session and the workers."""
     events, workers, packets = (json.loads((out / f"{name}.json").read_text()) for name in ("events", "workers", "packets"))
     check_events(events, evicted)
+    if observe:
+        check_http(events, workers, json.loads((out / "http.json").read_text()), evicted)
     grade(binary, out, [bytes.fromhex(packet) for _, packet in packets],
           [("fallback", 12) if evicted else ("odd", 30), ("even", 30)])
     return [events[0]["Action"]["Session"], *workers]
@@ -89,14 +150,15 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--bin", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True, help="new directory for both calls")
+    p.add_argument("--observe", action="store_true", help="put an observer between gateway and worker, which logs who got each turn")
     args = p.parse_args()
     args.out.mkdir()
     ids = []
     for name, evicted in (("answered", False), ("evicted", True)):
         out = args.out.resolve() / name
         out.mkdir()
-        call(args.bin.resolve(), out, evicted)
-        seen = judge(args.bin.resolve(), out, evicted)
+        call(args.bin.resolve(), out, evicted, args.observe)
+        seen = judge(args.bin.resolve(), out, evicted, args.observe)
         ids += seen
         print(json.dumps({name: dict(zip(("session", "before", "after"), seen))}), flush=True)
     require(len(set(ids)) == 6, "a session or a worker was seen twice")

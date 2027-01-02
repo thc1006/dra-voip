@@ -64,7 +64,13 @@ of the workers, the gateway's events, the packets with the time at which the
 kernel got them, and the recording with its plan and report.
 
 The gateway logs every worker of `-worker` under the same name, so its events do
-not say which process answered a turn. Nothing here replaces an Actor, and no
+not say which process answered a turn. With `--observe` the gateway reaches the
+worker through an observer in the script. For each turn that reads the instance
+ID and passes the turn on over one TCP connection, and `http.json` keeps both
+with the answer. The first worker has to have the first turn, or to have refused
+it with `eviction pending`, and the second worker the other one. Run it both
+ways, as only the gateway's own connection meets the worker that is gone. The
+IDs are what the workers say of themselves. Nothing here replaces an Actor, and no
 call says how long a replacement takes.
 
 ### Measure an interruption and the pacing

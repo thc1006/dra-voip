@@ -12,12 +12,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import contextlib
+import copy
+import http.client
+import http.server
 import json
+import socket
+import struct
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
-from check_replacement import call, check_events
+from check_replacement import call, check_events, check_http, observer
+from demo import loop
 from test_check_eviction import FAKE
 
 NOBODY = dict(Actor="", Activation="", Worker="")
@@ -69,8 +77,114 @@ class TestCheckReplacement(unittest.TestCase):
                 (root/name).write_text(program)
                 (root/name).chmod(0o700)
             with self.assertRaisesRegex(RuntimeError, "no response"):
-                call(root, root, False)
-            self.assertEqual([json.loads((root/f"{name}.json").read_text()) for name in ("workers", "packets")], [["a"], []])
+                call(root, root, False, True)
+            self.assertEqual([json.loads((root/f"{name}.json").read_text()) for name in ("workers", "packets", "http")],
+                             [["a"], [], []])
+
+    def test_check_http(self):
+        turns = [dict(session="s", epoch=2 * n, turn=n, request=f"r{2 * n}", text="hello") for n in (1, 2)]
+        answered = [dict(instance=i, turn=t, status=200, reply=t) for i, t in zip("ab", turns)]
+        refused = [dict(answered[0], status=503, reply="eviction pending\n"), answered[1]]
+        check_http(log(ANSWERED), ["a", "b"], answered, False)
+        check_http(log(EVICTED), ["a", "b"], refused, True)
+        for name, first, rows, evicted, change in (
+                ("turn lost", ANSWERED, answered, False, lambda r: r.pop()),
+                ("turn sent twice", ANSWERED, answered, False, lambda r: r.append(r[1])),
+                ("observer error", ANSWERED, answered, False, lambda r: r.append(dict(error="x"))),
+                ("first worker again", ANSWERED, answered, False, lambda r: r[1].update(instance="a")),
+                ("turn of an old grant", ANSWERED, answered, False, lambda r: r[1]["turn"].update(epoch=2)),
+                ("other request", ANSWERED, answered, False, lambda r: r[1]["turn"].update(request="r2")),
+                ("other reply", ANSWERED, answered, False, lambda r: r[1].update(reply="x")),
+                ("no refusal", EVICTED, refused, True, lambda r: r[0].update(answered[0])),
+                ("other refusal", EVICTED, refused, True, lambda r: r[0].update(reply="busy\n")),
+                ("second refused too", EVICTED, refused, True, lambda r: r[1].update(r[0], instance="b"))):
+            with self.subTest(name), self.assertRaises(RuntimeError):
+                rows = copy.deepcopy(rows)
+                change(rows)
+                check_http(log(first), ["a", "b"], rows, evicted)
+
+
+class TestObserver(unittest.TestCase):
+    row = dict(instance="a", turn=dict(turn=1), status=503, reply="busy")
+
+    def setUp(self):
+        test = self
+        self.ports, self.closes = [], False
+        self.got, self.go = threading.Event(), threading.Event()
+        self.go.set()
+
+        class Worker(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self):
+                self.answer(200, b'{"instance": "a"}')
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                test.got.set()
+                test.go.wait(10)
+                self.answer(503, b"busy")
+
+            def answer(self, status, body):
+                test.ports.append(self.client_address[1])
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                if test.closes:
+                    self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Worker)
+        server.handle_error = lambda *_: None  # the observer may be gone
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, args=(.02,)).start()
+        self.addCleanup(server.shutdown)
+        self.addCleanup(self.go.set)
+        self.worker = loop(server.server_port)
+
+    def post(self, addr):
+        conn = http.client.HTTPConnection(addr, timeout=5)
+        self.addCleanup(conn.close)
+        conn.request("POST", "/turn", json.dumps(dict(turn=1)))
+        return conn
+
+    def test_turn(self):
+        turns = []
+        with observer(self.worker, turns) as addr:
+            res = self.post(addr).getresponse()
+            self.assertEqual((res.status, res.read()), (503, b"busy"))
+        self.assertEqual(turns, [self.row])
+        self.assertEqual(self.ports, self.ports[:1] * 2, "the turn took another connection than the instance ID")
+
+    def test_reconnect(self):
+        self.closes, turns = True, []
+        with observer(self.worker, turns) as addr, self.assertRaises(http.client.RemoteDisconnected):
+            self.post(addr).getresponse()
+        self.assertEqual(len(self.ports), 1, "the turn was sent over another connection")
+        self.assertIn("NotConnected", turns[0]["error"])
+
+    def test_gateway_gone(self):
+        self.go.clear()
+        turns = []
+        with observer(self.worker, turns) as addr:
+            conn = self.post(addr)
+            self.assertTrue(self.got.wait(5))
+            # Reset the connection, so that the observer cannot send the answer.
+            conn.sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            conn.close()
+            self.go.set()
+        self.assertEqual(turns[0], self.row)
+        self.assertEqual([list(t) for t in turns[1:]], [["error"]])
+
+    def test_slow_worker(self):
+        self.go.clear()
+        turns = []
+        with observer(self.worker, turns) as addr, self.assertRaises(http.client.RemoteDisconnected):
+            self.post(addr).getresponse()
+        self.assertEqual([list(t) for t in turns], [["error"]])
 
 
 if __name__ == "__main__":
