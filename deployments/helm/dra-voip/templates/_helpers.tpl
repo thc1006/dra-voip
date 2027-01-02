@@ -191,6 +191,11 @@ false
 {{- int $v -}}
 {{- end -}}
 
+{{/* true if . has the form of a label's key, as the key of a taint and the name of an extended resource have. */}}
+{{- define "dra-voip.isLabelKey" -}}
+{{- regexMatch `^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$` . -}}
+{{- end -}}
+
 {{/* relay.tolerations as JSON, or nothing for none. */}}
 {{- define "dra-voip.relayTolerations" -}}
 {{- $fields := dict "key" `^"` "value" `^"` "operator" `^"(Exists|Equal|Lt|Gt)?"$`
@@ -225,6 +230,7 @@ false
 {{- define "dra-voip.relayResources" -}}
 {{- $units := dict "" 1 "n" 1e-9 "u" 1e-6 "m" 1e-3 "k" 1e3 "M" 1e6 "G" 1e9 "T" 1e12 "P" 1e15 "E" 1e18
   "Ki" 1024 "Mi" 1048576 "Gi" 1073741824 "Ti" 1099511627776 "Pi" 1125899906842624 "Ei" 1152921504606846976 -}}
+{{- $quantity := `([0-9]+\.?[0-9]*|\.[0-9]+)([eE][-+]?[0-9]+|[numk]|[KMGTPE]i|[MGTPE])?` -}}
 {{- with .Values.relay.resources -}}
 {{- if or (not (kindIs "map" .)) (without (keys .) "requests" "limits") -}}
 {{- fail (printf "relay.resources takes only requests and limits, not %s" (toJson .)) -}}
@@ -237,11 +243,13 @@ false
 {{- end -}}
 {{- range $name, $v := $amounts -}}
 {{- $swap := and (eq $name "swap") (eq $kind "limits") -}}
-{{- if not (or $swap (regexMatch "^(cpu|memory|ephemeral-storage|hugepages-.+|.+/.+)$" $name)) -}}
+{{- $extended := and (contains "/" $name) (eq (include "dra-voip.isLabelKey" $name) "true") (not (hasPrefix "hugepages-" $name))
+  (or (not (hasPrefix "requests." $name)) (contains "kubernetes.io/" $name)) -}}
+{{- if not (or $swap $extended (regexMatch (printf "^(cpu|memory|ephemeral-storage|hugepages-%s)$" $quantity) $name)) -}}
 {{- fail (printf "relay.resources.%s: a container has no resource %s, only such as cpu and memory" $kind $name) -}}
 {{- end -}}
 {{- $q := toString $v -}}
-{{- if not (regexMatch `^\+?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][-+]?[0-9]+|[numk]|[KMGTPE]i|[MGTPE])?$` $q) -}}
+{{- if not (regexMatch (printf `^\+?%s$` $quantity) $q) -}}
 {{- fail (printf "relay.resources.%s.%s must be a quantity such as 500m or 128Mi, not %q" $kind $name $q) -}}
 {{- end -}}
 {{- $unit := regexFind "([numkMGTPE]|[KMGTPE]i)$" $q -}}
