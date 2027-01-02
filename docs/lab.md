@@ -991,6 +991,9 @@ line of `end-check.txt`. The command then says so on stderr, since it does not n
 The runs of a summary without a `format` may list an image without an ID. The command names it on
 stderr, and compares it with the other attempts by its name and reference.
 
+A summary without a `format` may also lack the list `missing`, which does not change the verdict. Any
+list that is there has to be the one of its runs.
+
 It does not read the captures and logs again. `test/e2e/g3/cmd/judge` does. That command replaces
 `verdict.json` when it is given `-overwrite`, so give it a copy of the evidence.
 
