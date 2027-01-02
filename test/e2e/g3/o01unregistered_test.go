@@ -60,6 +60,10 @@ func TestO01Unregistered(t *testing.T) {
 		files[name] = s
 		return files
 	}
+	named := func(line, name string) string {
+		return strings.Replace(line, `"spec"`, fmt.Sprintf(`"metadata": {"name": %q}, "spec"`, name), 1)
+	}
+	deleted := func(line string) string { return strings.Replace(line, "MODIFIED", "DELETED", 1) }
 	left := sliceLine(229, "b3")
 	registered := strings.Replace(good["relayepoch-ended.json"], `"status": {`, `"status": {"kamailio": {"registered": true}, `, 1)
 	quarantine := `{"kind": "List", "items": [{"spec": {"node": "worker-a", "block": "b1"}}]}`
@@ -78,6 +82,14 @@ func TestO01Unregistered(t *testing.T) {
 		{"quarantined", with(watch(stateLine(100, "Cooling"), stateLine(130, "Quarantined"), left), "blockquarantines.json", quarantine), results{"o01-cooling": "fail", "o01-blocks-kept": "fail"}},
 		{"the quarantines cut", map[string]string{"blockquarantines.json": cut}, results{"o01-blocks-kept": "void"}},
 		{"back in service before its RelayEpoch was gone", watch(stateLine(100, "Cooling"), sliceLine(105, "b1"), left), results{"o01-cooling": "void"}},
+		{"out of its slice", watch(stateLine(100, "Cooling"), sliceLine(130, "b3"), left), results{"o01-cooling": "fail"}},
+		{"out of its slice, the watch cut", with(watch(stateLine(100, "Cooling"), sliceLine(130, "b3"), cut), "resourceslices-whole", "-"),
+			results{"o01-cooling": "fail", "o01-not-published": "void"}},
+		{"its slice deleted", watch(stateLine(100, "Cooling"), deleted(stateLine(130, "Cooling"))), results{"o01-cooling": "fail"}},
+		{"out of its slice before its RelayEpoch was gone", watch(stateLine(100, "Cooling"), sliceLine(105, "b3"), left), results{"o01-cooling": "void"}},
+		{"in a new slice before the old one is deleted", watch(named(stateLine(100, "Cooling"), "x"), named(stateLine(130, "Cooling"), "y"), named(deleted(stateLine(131, "Cooling")), "x"),
+			named(sliceLine(229, "b3"), "y")), nil},
+		{"back in service in another slice", watch(named(stateLine(100, "Cooling"), "x"), named(sliceLine(130, "b1"), "y"), named(left, "x"), named(left, "y")), results{"o01-cooling": "fail"}},
 		{"not seen to cool", watch(sliceLine(130, "b1"), left), results{"o01-cooling": "void"}},
 		{"retired early", map[string]string{"marks.tsv": "gone\t110.5\nretire\t170.25\nretired\t230.5\n"}, results{"o01-cooling": "void"}},
 		{"the watch ended early", map[string]string{"resourceslices-whole": "-"}, results{"o01-cooling": "void", "o01-not-published": "void"}},
