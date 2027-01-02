@@ -398,3 +398,13 @@ func TestResumeInitialization(t *testing.T) {
 		t.Errorf("complete: %v, open intents %+v; want it committed", err, tn.openIntents(t))
 	}
 }
+
+// Abandon fails when it cannot tell whether the claim of a grant is in use.
+func TestAbandonUnreadGrant(t *testing.T) {
+	tn := newTestNode(t)
+	in := tn.openGrant(t, reconcile.Written)
+	tn.damage(t, "blocks", []byte(testBlock))
+	if err := tn.Ledger.Update(func(tx reconcile.Tx) error { return tx.Abandon(in.TxnID) }); err == nil {
+		t.Error("the grant was abandoned")
+	}
+}
