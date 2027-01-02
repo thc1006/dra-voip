@@ -98,9 +98,13 @@ func TestUnprepareAbandonsItsGrant(t *testing.T) {
 	}
 }
 
-// Isolation abandons the open grant of a block behind an abandoned one.
+// Isolation abandons the open grant of a block behind an abandoned one, and
+// removes its stored files.
 func TestIsolateAbandonsGrantBehindAnother(t *testing.T) {
 	tn, _ := twoGrants(t)
+	if n := tn.storedFiles(t); n != 2 {
+		t.Fatalf("%d stored files of the open grant, want 2", n)
+	}
 	eo := tn.record()
 	blocks, err := tn.toIsolate(eo)
 	if err = errors.Join(err, tn.isolate(t.Context(), eo, blocks, 10)); err != nil {
@@ -108,6 +112,9 @@ func TestIsolateAbandonsGrantBehindAnother(t *testing.T) {
 	}
 	if open := tn.openIntents(t); len(open) != 0 {
 		t.Errorf("open intents %+v, want none", open)
+	}
+	if n := tn.storedFiles(t); n != 0 {
+		t.Errorf("%d stored files after the isolation, want 0", n)
 	}
 }
 
