@@ -669,7 +669,8 @@ keeps it. After a start of dra-voip-node, an Available block is tainted `Frozen`
 AddressPartition holds at most 256 ranges, and retired ones stay in it.
 
 To move a range from record A to record B, in this order. *Followed on kind for a block
-without a relay, with an nftables DNAT rule on another node as the ingress.*
+without a relay, with an nftables DNAT rule on another node as the ingress, but without
+the 30 s wait in step 4.*
 
 1. Retire A's block on the range, as in [Retiring a block](#retiring-a-block), and wait
    until `status.retiredBlocks` of A names it with `clean` true. Then release the range:
@@ -684,8 +685,9 @@ without a relay, with an nftables DNAT rule on another node as the ingress.*
    names them: leave their forwarding as it is.
 
 2. This step is for an ingress that only rewrites the destination address (DNAT). Make its
-   rule of the range drop the packets, then delete the connections that still forward to A's
-   local address, as a new rule does not reach a connection the kernel tracks already:
+   rule of the range count and drop the packets, then delete the connections that still
+   forward to A's local address, as a new rule does not reach a connection the kernel tracks
+   already:
 
    ```
    for p in $(seq <first port> <last port>); do
@@ -705,7 +707,8 @@ without a relay, with an nftables DNAT rule on another node as the ingress.*
    Then load the counters of the new block on B's node, as in step 3 of
    [Retiring a block](#retiring-a-block).
 
-4. Once B's block is in its node's ResourceSlice, forward the range to B's local address.
+4. Wait until B's block is in its node's ResourceSlice and, if step 2 applied, the counter
+   of its drop rule has not changed for 30 s. Then forward the range to B's local address.
 
 ## Changing the UA address list
 
