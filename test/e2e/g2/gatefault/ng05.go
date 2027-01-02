@@ -63,6 +63,24 @@ func At(hold []HoldEvent, what string) (time.Time, bool) {
 	return hold[i].At, true
 }
 
+// conn returns the gate's port on its connection to RTPengine, or 0 if the
+// capture does not show it. A connection that was idle until the kill shows
+// only in what RTPengine's kernel sends to close it.
+func (k Killed) conn() uint16 {
+	killed, _ := At(k.Hold, "killed")
+	gone, _ := At(k.Hold, "gone")
+	var port uint16
+	for _, s := range k.Segments {
+		switch {
+		case s.Dst.Port() == k.Port && s.At.Before(killed):
+			port = s.Src.Port()
+		case port == 0 && s.Src.Port() == k.Port && s.At.Before(gone):
+			port = s.Dst.Port()
+		}
+	}
+	return port
+}
+
 // held judges that the helper killed RTPengine while X's offer was held,
 // and released the offer only once RTPengine was gone.
 func held(kind string, k Killed) g1.Observation {
@@ -83,22 +101,17 @@ func held(kind string, k Killed) g1.Observation {
 // from before the kill. A hold past the backend deadline makes the gate
 // fail before it writes, and then the run tests nothing.
 func written(kind string, k Killed) g1.Observation {
-	killed, ok1 := At(k.Hold, "killed")
+	_, ok1 := At(k.Hold, "killed")
 	released, ok2 := At(k.Hold, "released "+k.Point)
 	if k.SegmentsErr != nil || !ok1 || !ok2 {
 		// held or noStale says why.
 		return g1.NewObservation(kind, nil, nil)
 	}
-	var conn uint16
-	for _, s := range k.Segments {
-		if s.Dst.Port() != k.Port {
-			continue
-		}
-		if s.At.Before(killed) {
-			conn = s.Src.Port()
-		} else if s.Src.Port() == conn && !s.At.Before(released) && len(s.Payload) > 0 {
-			return g1.NewObservation(kind, nil, nil)
-		}
+	conn := k.conn()
+	if slices.ContainsFunc(k.Segments, func(s capture.TCP) bool {
+		return s.Dst.Port() == k.Port && s.Src.Port() == conn && !s.At.Before(released) && len(s.Payload) > 0
+	}) {
+		return g1.NewObservation(kind, nil, nil)
 	}
 	return g1.NewObservation(kind, nil, []string{"the gate wrote nothing on its connection after the release"})
 }
@@ -118,13 +131,11 @@ func noStale(kind string, k Killed) g1.Observation {
 	case k.Port == 0:
 		voids = append(voids, "backend-port has no port")
 	}
-	var conn uint16 // the gate's port before the kill
+	conn := k.conn()
 	first := map[uint16]uint32{}
 	for _, s := range k.Segments {
 		after := ok && !s.At.Before(killed)
 		switch {
-		case s.Dst.Port() == k.Port && !after:
-			conn = s.Src.Port()
 		case !after:
 		case s.SYN && s.Dst.Port() == k.Port:
 			fails = append(fails, fmt.Sprintf("a SYN from %v to RTPengine's port at %s, after the kill", s.Src, s.At.Format(time.RFC3339Nano)))
@@ -132,7 +143,9 @@ func noStale(kind string, k Killed) g1.Observation {
 			fails = append(fails, fmt.Sprintf("RTPengine's side sent %d bytes at %s, after the kill", len(s.Payload), s.At.Format(time.RFC3339Nano)))
 		case s.Dst.Port() == k.Port && len(s.Payload) > 0:
 			// A lost packet may be the first of that connection.
-			if s.Src.Port() != conn && k.SegmentsErr == nil {
+			if conn == 0 && k.SegmentsErr == nil {
+				voids = append(voids, "the capture does not show the gate's connection before RTPengine was gone")
+			} else if s.Src.Port() != conn && k.SegmentsErr == nil {
 				fails = append(fails, fmt.Sprintf("the gate sent on another connection, from %v, after the kill", s.Src))
 			}
 			if _, seen := first[s.Src.Port()]; !seen {

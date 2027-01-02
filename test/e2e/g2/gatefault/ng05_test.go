@@ -124,6 +124,24 @@ func TestNG05(t *testing.T) {
 		{"RTPengine answered", "FAIL", "RTPengine's side sent 8 bytes", func(k *Killed) { k.Segments[4].Payload = make([]byte, 8) }},
 		{"acknowledged", "FAIL", "acknowledged the gate's bytes", func(k *Killed) { k.Segments[4].ACK, k.Segments[4].Ack = true, 140 }},
 		{"other connection", "FAIL", "another connection", func(k *Killed) { k.Segments[3].Src = netip.MustParseAddrPort("127.0.0.1:40001") }},
+		{"idle before the kill", "PASS", "", func(k *Killed) { k.Segments = k.Segments[2:] }},
+		{"idle before the kill, other connection", "FAIL", "another connection", func(k *Killed) {
+			k.Segments = k.Segments[2:]
+			k.Segments[1].Src = netip.MustParseAddrPort("127.0.0.1:40001")
+		}},
+		{"another connection before RTPengine was gone", "FAIL", "another connection", func(k *Killed) {
+			k.Segments[3].Src = netip.MustParseAddrPort("127.0.0.1:40001")
+			early := k.Segments[3]
+			early.At = ms(1050)
+			k.Segments = slices.Insert(k.Segments, 3, early)
+		}},
+		{"idle before the kill, two connections closed", "FAIL", "another connection", func(k *Killed) {
+			other := k.Segments[2]
+			other.At, other.Dst = ms(1002), netip.MustParseAddrPort("127.0.0.1:40001")
+			k.Segments = slices.Insert(k.Segments[2:], 1, other)
+			k.Segments[2].Src = other.Dst
+		}},
+		{"no segment before RTPengine was gone", "INVALID", "does not show the gate's connection", func(k *Killed) { k.Segments = k.Segments[3:] }},
 		{"reply journaled", "FAIL", "Reply for x1", func(k *Killed) { k.Journal[1].Kind = journal.Reply }},
 		{"journal cut", "INVALID", "journal cut", func(k *Killed) { k.JournalCut = errJournalCut }},
 		{"reply journaled, journal cut", "INVALID", "may have hit an offer after the first of call x1", func(k *Killed) {
