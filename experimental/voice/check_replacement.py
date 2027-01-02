@@ -1,0 +1,102 @@
+# Copyright The DRA VoIP Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Replace the voice-worker between two turns of one call over loopback, once
+after it answered the first turn and once after an eviction made it refuse."""
+import argparse
+import json
+import signal
+import sys
+from pathlib import Path
+
+from check_eviction import address, evict, get, worker
+from demo import require
+from loopback import LOUD, QUIET, Lab, grade, rtp
+
+PLAY = "queue", "intent-start", "start"
+FALLBACK = "worker-unavailable", "revoke-for-fallback", "intent-fallback", "fallback"
+
+
+def check_events(events, evicted):
+    """Require the log of one session that assigned both turns to a worker."""
+    by_grant = (["open"], ["issue"], ["assigned", *(FALLBACK if evicted else PLAY), "interrupt"],
+                ["issue"], ["assigned", *PLAY, "hangup"])
+    session = events[0]["Action"]["Session"]
+    want = []
+    for grant, kinds in enumerate(by_grant):
+        action = dict(Tenant="lab", Session=session, Turn=1 if grant < 3 else 2, Slot="reply")
+        owner = ("trusted", "static", "local") if grant in (2, 4) else ("", "", "")
+        want += [(kind, grant, action, dict(zip(("Actor", "Activation", "Worker"), owner))) for kind in kinds]
+    got = [(e["Kind"], e["Grant"], e["Action"], e["Owner"]) for e in events]
+    require(got == want, f"unexpected events: {got}")
+    requests = {(e["Grant"], e["Request"]) for e in events}
+    require(len(requests) == len({request for _, request in requests}) == 5, "a request is missing or repeated")
+    times = [e["ElapsedNS"] for e in events]
+    require(times == sorted(times), "the log goes back in time")
+
+
+def call(binary, out, evicted):
+    """Make the call and write what was seen of it to out, also if it fails."""
+    addr, lab, workers = address(), Lab(), []
+    try:
+        with lab, worker(binary, addr) as (old, before):
+            workers.append(before)
+            if evicted:
+                evict(old, addr)
+            with lab.gateway(binary, "-live", "-two-tones", "-budget", "1s", "-worker", "http://" + addr) as gateway:
+                to = lab.call()
+                lab.reply(12 if evicted else 30)
+                require(get(addr, "/eviction") == {"evicted": evicted}, "first worker changed its state")
+                old.kill()
+                require(old.wait(timeout=3) == -signal.SIGKILL, "first worker had exited")
+                with worker(binary, addr) as (new, after):
+                    workers.append(after)
+                    for packet in rtp([LOUD] * 3 + [QUIET] * 10):
+                        lab.silent(.02)
+                        lab.speak(packet)
+                    lab.reply()
+                    lab.silent(.15)
+                    events = lab.bye(to, gateway)
+                    (out / "events.json").write_text(json.dumps(events))
+                    require(new.poll() is None, "second worker exited")
+    finally:
+        (out / "workers.json").write_text(json.dumps(workers))
+        (out / "packets.json").write_text(json.dumps([(ns, packet.hex()) for ns, packet in lab.packets]))
+
+
+def judge(binary, out, evicted):
+    """Check what call wrote, and return the IDs of the session and the workers."""
+    events, workers, packets = (json.loads((out / f"{name}.json").read_text()) for name in ("events", "workers", "packets"))
+    check_events(events, evicted)
+    grade(binary, out, [bytes.fromhex(packet) for _, packet in packets],
+          [("fallback", 12) if evicted else ("odd", 30), ("even", 30)])
+    return [events[0]["Action"]["Session"], *workers]
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # by way of worker() and process()
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--bin", type=Path, required=True)
+    p.add_argument("--out", type=Path, required=True, help="new directory for both calls")
+    args = p.parse_args()
+    args.out.mkdir()
+    ids = []
+    for name, evicted in (("answered", False), ("evicted", True)):
+        out = args.out.resolve() / name
+        out.mkdir()
+        call(args.bin.resolve(), out, evicted)
+        seen = judge(args.bin.resolve(), out, evicted)
+        ids += seen
+        print(json.dumps({name: dict(zip(("session", "before", "after"), seen))}), flush=True)
+    require(len(set(ids)) == 6, "a session or a worker was seen twice")
