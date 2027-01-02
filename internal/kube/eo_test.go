@@ -21,6 +21,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -165,6 +166,39 @@ func TestEOErrorsClassify(t *testing.T) {
 		if apierrors.IsNotFound(err) != c.notFound || apierrors.IsAlreadyExists(err) != c.exists || apierrors.IsConflict(err) != c.conflict {
 			t.Errorf("%s: error %v: IsNotFound %v, IsAlreadyExists %v, IsConflict %v", c.name, err,
 				apierrors.IsNotFound(err), apierrors.IsAlreadyExists(err), apierrors.IsConflict(err))
+		}
+	}
+}
+
+// Every verb of every client returns the error the API server answers.
+func TestVerbsReturnError(t *testing.T) {
+	cfg, _ := server(t, http.StatusConflict, metav1.Status{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"},
+		Status: metav1.StatusFailure, Code: http.StatusConflict, Reason: metav1.StatusReasonConflict})
+	for _, newClient := range []any{NewEO, NewRelayEpochs, NewBlockQuarantines, NewHolderReleases, NewControlTerms, NewSetAuthorities,
+		NewRelays, NewAddressPartitions, NewRelayDrains, NewEpochDrains} {
+		out := reflect.ValueOf(newClient).Call([]reflect.Value{reflect.ValueOf(cfg)})
+		if !out[1].IsNil() {
+			t.Fatal(out[1])
+		}
+		for m, verb := range out[0].Methods() {
+			args := []reflect.Value{reflect.ValueOf(t.Context())}
+			for i := 1; i < verb.Type().NumIn(); i++ {
+				arg := reflect.New(verb.Type().In(i)).Elem()
+				switch arg.Kind() {
+				case reflect.String:
+					arg.SetString("x")
+				case reflect.Pointer:
+					arg.Set(reflect.New(arg.Type().Elem()))
+					obj := arg.Interface().(metav1.Object)
+					obj.SetName("x")
+					obj.SetNamespace("x")
+				}
+				args = append(args, arg)
+			}
+			rets := verb.Call(args)
+			if err, _ := rets[len(rets)-1].Interface().(error); !apierrors.IsConflict(err) {
+				t.Errorf("%s %s: %v, want the API server's conflict", out[0].Type(), m.Name, err)
+			}
 		}
 	}
 }
