@@ -67,8 +67,9 @@ func TestReadPairs(t *testing.T) {
 	got[0].Left = nil
 	want := Pairs{Arm: "baseline", Pairs: 2, First: map[string]int{"dra": 1, "baseline": 1}, GaveUp: map[string]int{"baseline": 1}, Failed: map[string]int{"baseline": 1},
 		Steps: []Step{
-			{"ready", &Spread{2, 4000, 3000, 5000}, &Spread{1, 2000, 2000, 2000}, &Spread{1, -1000, -1000, -1000}},
-			{"gap", &Spread{2, 54.6875, 46.875, 62.5}, &Spread{2, 265.625, 31.25, 500}, &Spread{2, 210.9375, -15.625, 437.5}},
+			{Name: "ready", DRA: &Spread{2, 4000, 3000, 5000}, Arm: &Spread{1, 2000, 2000, 2000}, Diff: &Spread{1, -1000, -1000, -1000}, DiffDRAFirst: &Spread{1, -1000, -1000, -1000}},
+			{Name: "gap", DRA: &Spread{2, 54.6875, 46.875, 62.5}, Arm: &Spread{2, 265.625, 31.25, 500}, Diff: &Spread{2, 210.9375, -15.625, 437.5},
+				DiffDRAFirst: &Spread{1, -15.625, -15.625, -15.625}, DiffArmFirst: &Spread{1, 437.5, 437.5, 437.5}, DropOne: &[2]float64{-15.625, 437.5}},
 		}}
 	if !reflect.DeepEqual(got[0], want) {
 		t.Errorf("ReadPairs = %+v, want %+v", got[0], want)
@@ -84,6 +85,24 @@ func TestReadPairs(t *testing.T) {
 	writeFile(t, filepath.Join(root, "1", "plan.json"), `{"variants": ["baseline"]}`)
 	if got, err := ReadPairs(dirs[:1], false); err == nil {
 		t.Errorf("ReadPairs of an attempt without dra = %+v, want an error", got)
+	}
+}
+
+// dropOne gives the ends of the medians that are left when each number in
+// turn is left out.
+func TestDropOne(t *testing.T) {
+	for _, tc := range []struct {
+		v    []float64
+		want *[2]float64
+	}{
+		{nil, nil},
+		{[]float64{7}, nil},
+		{[]float64{9, 1, 4}, &[2]float64{2.5, 6.5}},
+		{[]float64{4, 100, 2, 6}, &[2]float64{4, 6}},
+	} {
+		if got := dropOne(tc.v); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("dropOne(%v) = %v, want %v", tc.v, got, tc.want)
+		}
 	}
 }
 

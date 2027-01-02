@@ -45,12 +45,17 @@ type Pairs struct {
 // or for the gaps the longest of a run's call, in gapLessStops without the
 // time that a stop of a UA made, but with all media lost in a row. DRA and
 // Arm are of the runs that saw it, and Diff of Arm less DRA in the pairs
-// where both did.
+// where both did. DiffDRAFirst and DiffArmFirst are of the pairs in which
+// that arm ran first. DropOne has the least and the greatest median of Diff
+// with one pair left out.
 type Step struct {
-	Name string  `json:"name"`
-	DRA  *Spread `json:"dra,omitempty"`
-	Arm  *Spread `json:"arm,omitempty"`
-	Diff *Spread `json:"diff,omitempty"`
+	Name         string      `json:"name"`
+	DRA          *Spread     `json:"dra,omitempty"`
+	Arm          *Spread     `json:"arm,omitempty"`
+	Diff         *Spread     `json:"diff,omitempty"`
+	DiffDRAFirst *Spread     `json:"diffDRAFirst,omitempty"`
+	DiffArmFirst *Spread     `json:"diffArmFirst,omitempty"`
+	DropOne      *[2]float64 `json:"dropOne,omitempty"`
 }
 
 // Spread is the median and the ends of N numbers.
@@ -70,6 +75,16 @@ func spread(v []float64) *Spread {
 	return &Spread{N: n, Median: (v[(n-1)/2] + v[n/2]) / 2, Min: v[0], Max: v[n-1]}
 }
 
+// dropOne returns the least and the greatest median of v with one number
+// left out, which are those without the greatest and without the least.
+func dropOne(v []float64) *[2]float64 {
+	if len(v) < 2 {
+		return nil
+	}
+	v = slices.Sorted(slices.Values(v))
+	return &[2]float64{spread(v[:len(v)-1]).Median, spread(v[1:]).Median}
+}
+
 // pairSteps are the steps of a run, in the order they come in.
 var pairSteps = []string{"allocated", "serving", "ready", "probe", "first", "gap", "gapLessStops"}
 
@@ -87,7 +102,10 @@ type pairRun struct {
 // out a pair with a run of another purpose too, and is an error when two of
 // dirs have the same attempt or runs of the pairs differ in their commit.
 func ReadPairs(dirs []string, formal bool) ([]Pairs, error) {
-	type pair struct{ dra, arm pairRun }
+	type pair struct {
+		dra, arm pairRun
+		draFirst bool
+	}
 	by, pairs := map[string]*Pairs{}, map[string][]pair{}
 	attempts, commits := map[[2]int]string{}, map[string]string{}
 	for _, dir := range dirs {
@@ -136,13 +154,13 @@ func ReadPairs(dirs []string, formal bool) ([]Pairs, error) {
 					p.Failed[name]++
 				}
 			}
-			pairs[arm] = append(pairs[arm], pair{dra, r})
+			pairs[arm] = append(pairs[arm], pair{dra, r, at < i})
 		}
 	}
 	var out []Pairs
 	for arm, p := range by {
 		for _, name := range pairSteps {
-			var dra, other, diff []float64
+			var dra, other, diff, draFirst, armFirst []float64
 			for _, pr := range pairs[arm] {
 				d, dok := pr.dra.steps[name]
 				o, ook := pr.arm.steps[name]
@@ -154,10 +172,15 @@ func ReadPairs(dirs []string, formal bool) ([]Pairs, error) {
 				}
 				if dok && ook {
 					diff = append(diff, o-d)
+					if pr.draFirst {
+						draFirst = append(draFirst, o-d)
+					} else {
+						armFirst = append(armFirst, o-d)
+					}
 				}
 			}
 			if len(dra)+len(other) > 0 {
-				p.Steps = append(p.Steps, Step{name, spread(dra), spread(other), spread(diff)})
+				p.Steps = append(p.Steps, Step{name, spread(dra), spread(other), spread(diff), spread(draFirst), spread(armFirst), dropOne(diff)})
 			}
 		}
 		out = append(out, *p)
