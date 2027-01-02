@@ -17,7 +17,9 @@ limitations under the License.
 package executor
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -104,6 +106,72 @@ func TestSnapshotError(t *testing.T) {
 		time.Sleep(snapshotEvery)
 		if err := e.Snapshot(t.Context()); !errors.Is(err, api.epochErr) {
 			t.Errorf("Snapshot = %v, want %v", err, api.epochErr)
+		}
+	})
+}
+
+// slowEpochs takes the time write for each write.
+type slowEpochs struct {
+	RelayEpochs
+	write time.Duration
+}
+
+func (f slowEpochs) UpdateStatus(ctx context.Context, re *v1alpha1.RelayEpoch) (*v1alpha1.RelayEpoch, error) {
+	time.Sleep(f.write)
+	return f.RelayEpochs.UpdateStatus(ctx, re)
+}
+
+// registered gives api n registered RelayEpochs, re-0 and on.
+func registered(api *fakeAPI, n int) {
+	re := api.epochs[0]
+	re.Status.Kamailio.Registered = true
+	api.epochs = nil
+	for i := range n {
+		re.Name = fmt.Sprint("re-", i)
+		api.epochs = append(api.epochs, re)
+	}
+}
+
+// With a slow API server a snapshot begins no write after snapshotWrites and
+// says so, and the next ones write the RelayEpochs that it left out.
+func TestSnapshotSlowWrites(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, _, api := applier(t)
+		registered(api, 20)
+		e.kube.RelayEpochs = slowEpochs{fakeEpochs{api}, 100 * time.Millisecond}
+		for range 4 {
+			begun := time.Now()
+			if err := e.Snapshot(t.Context()); err == nil || time.Since(begun) > snapshotWrites {
+				t.Errorf("Snapshot = %v after %v, want an error within %v", err, time.Since(begun), snapshotWrites)
+			}
+			time.Sleep(snapshotEvery)
+		}
+		for _, re := range api.epochs {
+			if re.Status.Kamailio.SnapshotTime == "" {
+				t.Errorf("%s was not counted in 4 snapshots", re.Name)
+			}
+		}
+	})
+}
+
+// A RelayEpoch whose slow write always fails does not keep the others from
+// their turn, and its error is returned although the snapshot stops there.
+func TestSnapshotSlowError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, _, api := applier(t)
+		registered(api, 3)
+		down := errors.New("etcdserver: request timed out")
+		e.kube.RelayEpochs = slowEpochs{oneFails{fakeEpochs{api}, "re-0", down}, snapshotWrites}
+		for i := range 4 {
+			if err := e.Snapshot(t.Context()); errors.Is(err, down) != (i%3 == 0) {
+				t.Errorf("snapshot %d = %v, want the error of re-0 in 0 and 3 only", i, err)
+			}
+			time.Sleep(snapshotEvery)
+		}
+		for _, re := range api.epochs[1:] {
+			if re.Status.Kamailio.SnapshotTime == "" {
+				t.Errorf("%s was not counted in 4 snapshots", re.Name)
+			}
 		}
 	})
 }

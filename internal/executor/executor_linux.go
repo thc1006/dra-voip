@@ -114,9 +114,11 @@ type Executor struct {
 	// refused is the reason of each record's last refusal Warning.
 	refused map[string]string
 	uas     uaList
-	// snapped is when Snapshot last tried a count, and snapErr its error.
-	snapped time.Time
-	snapErr error
+	// snapped is when Snapshot last tried a count, snapErr its error, and
+	// snapLast the last RelayEpoch it tried to write.
+	snapped  time.Time
+	snapErr  error
+	snapLast string
 	// reinvitesRead is when countReinvites last read Kamailio's counts.
 	reinvitesRead time.Time
 }

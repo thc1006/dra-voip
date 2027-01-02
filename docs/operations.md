@@ -1120,8 +1120,8 @@ names.
    The executor counts the dialogs of each relay every 10 seconds: `status.kamailio` of its
    RelayEpoch has the count in `dialogs`, which is left out at 0, and the time of the read in
    `snapshotTime`. Without a `snapshotTime` the relay has not been counted, and one much older
-   than 10 seconds says that the executor is down, or cannot read Kamailio or write the
-   RelayEpoch. A Quarantined or Ended relay keeps its last count.
+   than 10 seconds says that the executor is down, or cannot list the SetAuthorities, read
+   Kamailio or write the RelayEpoch in time. A Quarantined or Ended relay keeps its last count.
 
    ```
    kubectl get relayepochs -o json |
