@@ -344,6 +344,7 @@ func TestMainPassesRelayFlags(t *testing.T) {
 		{"--relay-toleration-seconds=60", []string{bin, "run"}, 60, "0", ""},
 		{"--relay-toleration-seconds=0", []string{bin, "run"}, 0, "0", ""},
 		{`--relay-resources={"requests":{"cpu":"250m"}}`, []string{bin, "run"}, 300, "250m", ""},
+		{`--relay-resources={"requests":{"cpu":"250m"},"limits":{"cpu":"250m"}}`, []string{bin, "run"}, 300, "250m", ""},
 		{`--relay-tolerations=[{"key":"media","operator":"Exists"}]`, []string{bin, "run"}, 300, "0", "media"},
 	} {
 		relays := fakeRelays{{ObjectMeta: metav1.ObjectMeta{Name: "relay-1", Namespace: "voip-ns1"}}}
