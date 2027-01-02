@@ -52,6 +52,8 @@ func withDefines(cfg string, on map[string]bool) string {
 }
 
 var (
+	// The defines, and the lines that the test reads under them.
+	cfgRead    = regexp.MustCompile(`(?m)^(#!|.*(rtpengine_|\$var\(\w+\) = "|\$var\(leg\)|ngf)).*\n`)
 	cfgDefine  = regexp.MustCompile(`(?m)^#!ifn?def (\w+)$`)
 	cfgCall    = regexp.MustCompile(`rtpengine_(offer|answer|query|delete)\("([^"]*)"\)`)
 	cfgVar     = regexp.MustCompile(`^\$var\((\w+)\)$`)
@@ -79,13 +81,22 @@ func TestEpochGateG2Flags(t *testing.T) {
 	gateSide, backend := net.Pipe()
 	t.Cleanup(func() { _ = backend.Close() })
 	g := testEpochGate(t, gateSide)
-	checked := map[string]bool{}
+	calls := len(cfgCall.FindAllString(cfg, -1))
+	cfg = strings.Join(cfgRead.FindAllString(cfg, -1), "")
+	if n := len(cfgCall.FindAllString(cfg, -1)); n != calls {
+		t.Fatalf("%d of the %d calls of g2.cfg are on the lines this test reads", n, calls)
+	}
+	checked, seen := map[string]bool{}, map[string]bool{}
 	for mask := range 1 << len(defines) {
 		on := map[string]bool{}
 		for i, d := range defines {
 			on[d] = mask&(1<<i) != 0
 		}
 		text := withDefines(cfg, on)
+		if seen[text] {
+			continue
+		}
+		seen[text] = true
 		// $shv(ngf), the last value set wins and mod-init may add to it, alone,
 		// in a sum and in a string.
 		if ms := cfgNGF.FindAllStringSubmatch(text, -1); ms != nil {
