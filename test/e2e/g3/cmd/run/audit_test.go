@@ -382,7 +382,17 @@ func TestAuditSeriesRunTwice(t *testing.T) {
 func TestAuditSeriesDriverLog(t *testing.T) {
 	dirs := formalM17(t, oneHead, hold, hold)
 	rewrite(t, filepath.Join(dirs[0], "M17"), `"id": "driver-log"`, `"id": "driver"`, "replaced/run.json", "series-2-attempt-1.json", "SHA256SUMS")
-	wantNone(t, dirs, "lists no driver-log")
+	wantNone(t, dirs, "lists no driver.log")
+
+	// The driver of formalM17 prints nothing.
+	entry := func(path, text string) string {
+		return fmt.Sprintf("\"path\": %q,\n      \"sha256\": \"%x\",\n      \"bytes\": %d", path, sha256.Sum256([]byte(text)), len(text))
+	}
+	dirs = formalM17(t, oneHead, hold, hold)
+	dir := filepath.Join(dirs[0], "M17")
+	labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "replaced", "other.log"): "x\n"})
+	rewrite(t, dir, entry("driver.log", ""), entry("other.log", "x\n"), "replaced/run.json", "series-2-attempt-1.json", "SHA256SUMS")
+	wantNone(t, dirs, "lists no driver.log")
 }
 
 // A summary without a format may lack the missing list, but not have another

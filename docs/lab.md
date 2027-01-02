@@ -989,7 +989,7 @@ It prints the verdict of the case and of each case judged from its runs, and exi
 them are PASS. It prints no verdict if one of these files is missing, or if:
 
 - a summary, a `run.json` or a file that a `run.json` lists has changed;
-- a `run.json` has no `driver-log` in its list of files;
+- a `run.json` has no `driver-log` in its list of files, or one that does not name `driver.log`;
 - two of the runs have the same run ID;
 - the runs are of more than one commit, `INVALID` ones too;
 - a variant had other images in one attempt than in another (a run that is `INVALID` for every
